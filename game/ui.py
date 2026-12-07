@@ -1,0 +1,1213 @@
+"""Interfaz de usuario: HUD, mira RGB, menús y pantallas de pausa/fin."""
+
+from __future__ import annotations
+
+import math
+import random
+import pygame
+
+from game.camera import Camera
+from game.entities import Boss, Enemy, Player, PrismPillar
+from game.settings import (
+    ARENA_BOTTOM,
+    ARENA_LEFT,
+    ARENA_RIGHT,
+    ARENA_TOP,
+    CENTER_CLEARING_RADIUS,
+    CHANNEL_COLORS,
+    CHANNEL_LABELS,
+    CHANNEL_ORDER,
+    COLOR_DANGER,
+    COLOR_HEART_EMPTY,
+    COLOR_HEART_FULL,
+    COLOR_HUD_BG,
+    COLOR_HUD_BORDER,
+    COLOR_PURE_WHITE,
+    COLOR_SWITCH_COOLDOWN,
+    COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
+    COLOR_VICTORY,
+    COLOR_WARNING,
+    DAMAGE_VIGNETTE_DURATION,
+    HUD_HEIGHT,
+    MAX_GAME_TIME,
+    MINIMAP_HEIGHT,
+    MINIMAP_WIDTH,
+    NIGHT_TINT_COLOR,
+    SCREEN_HEIGHT,
+    SCREEN_WIDTH,
+    WORLD_HEIGHT,
+    WORLD_WIDTH,
+)
+
+MAIN_MENU_OPTIONS = ("Jugar", "Instrucciones", "Controles")
+PAUSE_MENU_OPTIONS = ("Reanudar", "Instrucciones", "Reiniciar", "Menú principal")
+
+
+def format_timer(seconds: float, show_tenths: bool = False) -> str:
+    clamped = max(0.0, seconds)
+    mins = int(clamped // 60)
+    secs = int(clamped % 60)
+    if show_tenths:
+        tenths = int((clamped - int(clamped)) * 10)
+        return f"{mins:02d}:{secs:02d}.{tenths}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def draw_heart(
+    surface: pygame.Surface,
+    cx: int,
+    cy: int,
+    size: int,
+    filled: bool,
+) -> None:
+    color = COLOR_HEART_FULL if filled else COLOR_HEART_EMPTY
+    outline = (255, 168, 182) if filled else (96, 80, 92)
+
+    r = max(4, size // 3)
+    left_c = (cx - r + 1, cy - r // 2)
+    right_c = (cx + r - 1, cy - r // 2)
+    bottom_pt = (cx, cy + int(size * 0.62))
+    left_pt = (cx - r * 2 + 1, cy - r // 6)
+    right_pt = (cx + r * 2 - 1, cy - r // 6)
+
+    pygame.draw.circle(surface, color, left_c, r)
+    pygame.draw.circle(surface, color, right_c, r)
+    pygame.draw.polygon(surface, color, [left_pt, right_pt, bottom_pt])
+
+    pygame.draw.circle(surface, outline, left_c, r, 1)
+    pygame.draw.circle(surface, outline, right_c, r, 1)
+    pygame.draw.lines(surface, outline, False, [left_pt, bottom_pt, right_pt], 1)
+
+    if filled:
+        pygame.draw.circle(surface, (255, 206, 216), (left_c[0] - 2, left_c[1] - 2), max(1, r // 3))
+
+
+class UIRenderer:
+    def __init__(self) -> None:
+        font_stack = "segoeui,arial,dejavusans"
+        self.font_title = pygame.font.SysFont(font_stack, 50, bold=True)
+        self.font_subtitle = pygame.font.SysFont(font_stack, 19, italic=True)
+        self.font_heading = pygame.font.SysFont(font_stack, 22, bold=True)
+        self.font_timer = pygame.font.SysFont("consolas,couriernew,monospace", 27, bold=True)
+        self.font_body = pygame.font.SysFont(font_stack, 16)
+        self.font_small = pygame.font.SysFont(font_stack, 14, bold=True)
+        self.font_tiny = pygame.font.SysFont(font_stack, 13)
+        self.font_floating = pygame.font.SysFont(font_stack, 16, bold=True)
+
+        self._rgb_diagram = self._build_rgb_venn_surface()
+        self._menu_backdrop = self._build_menu_backdrop()
+        self._damage_vignette = self._build_damage_vignette()
+        self._last_vignette_alpha: int = -1
+        self._menu_fogs = self._build_menu_fogs()
+        self._menu_firefly_sprites = self._build_menu_firefly_sprites()
+        rng = random.Random(2026)
+        self._menu_fireflies = [
+            (
+                rng.uniform(42.0, SCREEN_WIDTH - 42.0),
+                rng.uniform(46.0, SCREEN_HEIGHT - 54.0),
+                rng.uniform(12.0, 32.0),
+                rng.uniform(8.0, 22.0),
+                rng.uniform(0.35, 0.72),
+                rng.uniform(0.28, 0.62),
+                rng.uniform(0.0, math.tau),
+                rng.uniform(1.1, 2.3),
+            )
+            for _ in range(26)
+        ]
+
+    @staticmethod
+    def _build_menu_firefly_sprites() -> list[pygame.Surface]:
+        sprites: list[pygame.Surface] = []
+        for lvl in range(8):
+            ratio = (lvl + 1) / 8.0
+            surf = pygame.Surface((14, 14), pygame.SRCALPHA)
+            pygame.draw.circle(surf, (224, 232, 138, int(38 * ratio)), (7, 7), 6)
+            pygame.draw.circle(surf, (244, 246, 184, int(165 * ratio)), (7, 7), 2)
+            sprites.append(surf)
+        return sprites
+
+    @staticmethod
+    def _build_menu_fogs() -> list[tuple[pygame.Surface, float, float, float]]:
+        specs = (
+            (460, 150, 90.0, 495.0, 11.0, 22),
+            (540, 175, 560.0, 540.0, -8.5, 20),
+            (420, 140, 320.0, 195.0, 7.0, 15),
+        )
+        fogs: list[tuple[pygame.Surface, float, float, float]] = []
+        for w, h, x0, y0, vx, alpha in specs:
+            surf = pygame.Surface((w, h), pygame.SRCALPHA)
+            col = (108, 142, 168)
+            pygame.draw.ellipse(surf, (*col, max(4, int(alpha * 0.40))), pygame.Rect(0, 0, w, h))
+            pygame.draw.ellipse(
+                surf,
+                (*col, max(4, int(alpha * 0.36))),
+                pygame.Rect(int(w * 0.16), int(h * 0.16), int(w * 0.68), int(h * 0.68)),
+            )
+            fogs.append((surf, x0, y0, vx))
+        return fogs
+
+    @staticmethod
+    def _draw_pine_silhouette(
+        surface: pygame.Surface,
+        cx: int,
+        base_y: int,
+        height: int,
+        width: int,
+        color: tuple[int, int, int],
+        rim_color: tuple[int, int, int] | None = None,
+    ) -> None:
+        # Tronco
+        trunk_w = max(5, width // 7)
+        trunk_h = max(16, height // 5)
+        pygame.draw.rect(
+            surface,
+            (max(4, color[0] + 6), max(4, color[1] - 4), max(4, color[2] - 4)),
+            (cx - trunk_w // 2, base_y - trunk_h, trunk_w, trunk_h + 12),
+        )
+        # 4 niveles escalonados de copa de pino
+        tiers = 4
+        for i in range(tiers):
+            frac = i / tiers
+            tier_top = int(base_y - height + frac * (height * 0.56))
+            tier_bot = int(tier_top + height * (0.28 + frac * 0.08))
+            half_w = int((width * 0.5) * (0.42 + frac * 0.62))
+            pts = [(cx, tier_top), (cx - half_w, tier_bot), (cx + half_w, tier_bot)]
+            pygame.draw.polygon(surface, color, pts)
+            if rim_color is not None:
+                pygame.draw.line(surface, rim_color, (cx, tier_top), (cx - half_w, tier_bot), 1)
+                pygame.draw.line(surface, rim_color, (cx, tier_top), (cx + half_w, tier_bot), 1)
+
+    def _build_menu_backdrop(self) -> pygame.Surface:
+        """Pre-renderiza un fondo de bosque oscuro nocturno con niebla, pinos y monolitos."""
+        bg = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+        top_c = NIGHT_TINT_COLOR
+        bot_c = (15, 29, 25)
+        for y in range(SCREEN_HEIGHT):
+            t = y / max(1, SCREEN_HEIGHT - 1)
+            col = (
+                int(top_c[0] + (bot_c[0] - top_c[0]) * t),
+                int(top_c[1] + (bot_c[1] - top_c[1]) * t),
+                int(top_c[2] + (bot_c[2] - top_c[2]) * t),
+            )
+            pygame.draw.line(bg, col, (0, y), (SCREEN_WIDTH, y))
+
+        # Resplandor lunar azulado + destellos sutiles RGB filtrándose entre el follaje
+        ambient_lights = (
+            (SCREEN_WIDTH // 2, 125, 310, (18, 42, 54)),
+            (140, 150, 230, (38, 14, 22)),
+            (SCREEN_WIDTH - 140, 165, 240, (14, 42, 30)),
+            (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 80, 320, (14, 30, 52)),
+        )
+        for lx, ly, rad, col in ambient_lights:
+            glow = pygame.Surface((rad * 2, rad * 2))
+            glow.fill((0, 0, 0))
+            steps = 48
+            for s in range(steps, 0, -1):
+                frac = s / steps
+                strength = (1.0 - frac + 1.0 / steps) ** 1.85
+                c = tuple(min(255, int(v * strength)) for v in col)
+                pygame.draw.circle(glow, c, (rad, rad), max(1, int(rad * frac)))
+            bg.blit(glow, (lx - rad, ly - rad), special_flags=pygame.BLEND_RGB_ADD)
+
+        # Estrellas muy tenues en el cielo nocturno superior
+        rng = random.Random(77)
+        for _ in range(36):
+            sx = rng.randint(28, SCREEN_WIDTH - 28)
+            sy = rng.randint(28, 250)
+            shade = rng.randint(65, 130)
+            bg.set_at((sx, sy), (shade, shade + 18, shade + 30))
+
+        # Siluetas lejanas de bosque (capa trasera)
+        far_ridge_col = (9, 20, 20)
+        for px in range(-20, SCREEN_WIDTH + 40, 54):
+            h = rng.randint(150, 240)
+            w = rng.randint(68, 108)
+            self._draw_pine_silhouette(bg, px + rng.randint(-12, 12), SCREEN_HEIGHT - 16, h, w, far_ridge_col)
+
+        # Dos monolitos rúnicos distantes asomando en los laterales
+        for mx, my, scale in ((146, 518, 1.0), (SCREEN_WIDTH - 146, 512, 0.95)):
+            pts = [
+                (mx, int(my - 76 * scale)),
+                (int(mx - 22 * scale), int(my - 18 * scale)),
+                (int(mx - 18 * scale), int(my + 36 * scale)),
+                (int(mx + 18 * scale), int(my + 36 * scale)),
+                (int(mx + 22 * scale), int(my - 18 * scale)),
+            ]
+            pygame.draw.polygon(bg, (18, 32, 34), pts)
+            pygame.draw.polygon(bg, (48, 86, 86), pts, 1)
+            pygame.draw.line(bg, (76, 178, 172), (mx, int(my - 52 * scale)), (mx, int(my + 8 * scale)), 1)
+            pygame.draw.circle(bg, (108, 215, 208), (mx, int(my - 28 * scale)), 2)
+            pygame.draw.circle(bg, (108, 215, 208), (mx, int(my - 10 * scale)), 2)
+
+        # Pinos cercanos enmarcando izquierda y derecha
+        near_trees = (
+            (22, SCREEN_HEIGHT + 12, 430, 172),
+            (92, SCREEN_HEIGHT + 16, 330, 138),
+            (SCREEN_WIDTH - 22, SCREEN_HEIGHT + 12, 435, 176),
+            (SCREEN_WIDTH - 96, SCREEN_HEIGHT + 16, 325, 136),
+        )
+        for tx, ty, th, tw in near_trees:
+            self._draw_pine_silhouette(bg, tx, ty, th, tw, (8, 18, 16), rim_color=(20, 44, 34))
+
+        # Suelo musgoso y arbustos oscuros en el borde inferior
+        pygame.draw.rect(bg, (10, 20, 17), (0, SCREEN_HEIGHT - 36, SCREEN_WIDTH, 36))
+        for bx in range(0, SCREEN_WIDTH + 30, 38):
+            br = rng.randint(20, 34)
+            pygame.draw.circle(bg, (9, 22, 17), (bx, SCREEN_HEIGHT - 8), br)
+            pygame.draw.circle(bg, (18, 40, 30), (bx, SCREEN_HEIGHT - 8), br, 1)
+
+        # Marco decorativo rúnico del bosque
+        frame = pygame.Rect(22, 22, SCREEN_WIDTH - 44, SCREEN_HEIGHT - 44)
+        pygame.draw.rect(bg, (38, 64, 58), frame, 1, border_radius=16)
+        # Detalles sutiles en las 4 esquinas del marco
+        c_col = (74, 126, 114)
+        for cx0, cy0, dx, dy in (
+            (frame.left + 10, frame.top + 10, 1, 1),
+            (frame.right - 10, frame.top + 10, -1, 1),
+            (frame.left + 10, frame.bottom - 10, 1, -1),
+            (frame.right - 10, frame.bottom - 10, -1, -1),
+        ):
+            pygame.draw.line(bg, c_col, (cx0, cy0), (cx0 + 18 * dx, cy0), 2)
+            pygame.draw.line(bg, c_col, (cx0, cy0), (cx0, cy0 + 18 * dy), 2)
+        return bg
+
+    @staticmethod
+    def _build_damage_vignette() -> pygame.Surface:
+        """Pre-renderiza una sola vez la viñeta roja translúcida en los bordes de 960x640."""
+        vignette = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        depth = 76
+        step = 2
+        for inset in range(0, depth, step):
+            progress = inset / float(depth)
+            falloff = (1.0 - progress) ** 2.1
+            alpha = int(178 * falloff)
+            if alpha <= 0:
+                continue
+            red = int(235 - 35 * progress)
+            green = int(28 + 10 * progress)
+            blue = int(42 + 12 * progress)
+            rect = pygame.Rect(
+                inset,
+                inset,
+                SCREEN_WIDTH - inset * 2,
+                SCREEN_HEIGHT - inset * 2,
+            )
+            pygame.draw.rect(vignette, (red, green, blue, alpha), rect, step)
+
+        # Refuerzo sutil en las 4 esquinas para una viñeta envolvente
+        corner_r = 128
+        corner_surf = pygame.Surface((corner_r * 2, corner_r * 2), pygame.SRCALPHA)
+        for i in range(18, 0, -1):
+            frac = i / 18.0
+            rad = max(2, int(corner_r * frac))
+            a = int(16 * ((1.0 - frac + 1.0 / 18.0) ** 1.6))
+            pygame.draw.circle(corner_surf, (220, 22, 38, a), (corner_r, corner_r), rad)
+        for cx, cy in (
+            (0, 0),
+            (SCREEN_WIDTH, 0),
+            (0, SCREEN_HEIGHT),
+            (SCREEN_WIDTH, SCREEN_HEIGHT),
+        ):
+            vignette.blit(corner_surf, (cx - corner_r, cy - corner_r))
+        return vignette
+
+    def draw_damage_vignette(
+        self,
+        surface: pygame.Surface,
+        timer: float,
+        duration: float = DAMAGE_VIGNETTE_DURATION,
+    ) -> None:
+        """Dibuja la viñeta roja de daño ajustando únicamente su alpha."""
+        if timer <= 0.0:
+            return
+        ratio = max(0.0, min(1.0, timer / max(0.01, duration)))
+        alpha = max(0, min(255, int(255 * (ratio ** 1.25))))
+        if alpha <= 0:
+            return
+        if alpha != self._last_vignette_alpha:
+            self._damage_vignette.set_alpha(alpha)
+            self._last_vignette_alpha = alpha
+        surface.blit(self._damage_vignette, (0, 0))
+
+    def get_main_menu_rects(self) -> list[pygame.Rect]:
+        btn_w, btn_h = 300, 48
+        gap = 14
+        start_y = 352
+        cx = SCREEN_WIDTH // 2
+        rects: list[pygame.Rect] = []
+        for idx in range(len(MAIN_MENU_OPTIONS)):
+            rect = pygame.Rect(0, 0, btn_w, btn_h)
+            rect.midtop = (cx, start_y + idx * (btn_h + gap))
+            rects.append(rect)
+        return rects
+
+    def get_back_button_rect(self) -> pygame.Rect:
+        rect = pygame.Rect(0, 0, 250, 46)
+        rect.center = (SCREEN_WIDTH // 2, 574)
+        return rect
+
+    def get_pause_menu_rects(self) -> list[pygame.Rect]:
+        btn_w, btn_h = 266, 44
+        gap = 12
+        card_cy = SCREEN_HEIGHT // 2
+        start_y = card_cy - 86
+        cx = SCREEN_WIDTH // 2
+        rects: list[pygame.Rect] = []
+        for idx in range(len(PAUSE_MENU_OPTIONS)):
+            rect = pygame.Rect(0, 0, btn_w, btn_h)
+            rect.midtop = (cx, start_y + idx * (btn_h + gap))
+            rects.append(rect)
+        return rects
+
+    def get_hud_pause_button_rect(self) -> pygame.Rect:
+        return pygame.Rect(146, 17, 94, 28)
+
+    def get_sfx_badge_rect(self) -> pygame.Rect:
+        return pygame.Rect(SCREEN_WIDTH - 148, SCREEN_HEIGHT - 42, 124, 24)
+
+    def _draw_menu_fireflies(self, surface: pygame.Surface, elapsed_time: float, intensity: float = 1.0) -> None:
+        max_idx = len(self._menu_firefly_sprites) - 1
+        for ax, ay, ampx, ampy, fx, fy, ph, bfreq in self._menu_fireflies:
+            wave = 0.5 + 0.5 * math.sin(elapsed_time * bfreq + ph)
+            brightness = wave * wave * intensity
+            if brightness < 0.08:
+                continue
+            x = int(ax + math.sin(elapsed_time * fx + ph) * ampx)
+            y = int(ay + math.cos(elapsed_time * fy + ph * 0.7) * ampy)
+            idx = min(max_idx, int(brightness * max_idx))
+            surface.blit(self._menu_firefly_sprites[idx], (x - 7, y - 7))
+
+    def _draw_menu_background(self, surface: pygame.Surface, elapsed_time: float) -> None:
+        surface.blit(self._menu_backdrop, (0, 0))
+        # Bancos de niebla desplazándose lentamente por el menú
+        for fsurf, x0, y0, vx in self._menu_fogs:
+            fw = fsurf.get_width()
+            span = SCREEN_WIDTH + fw + 80
+            fx = ((x0 + elapsed_time * vx + fw * 0.5) % span) - fw * 0.5
+            fy = y0 + math.sin(elapsed_time * 0.25 + x0 * 0.01) * 14.0
+            surface.blit(fsurf, (int(fx) - fw // 2, int(fy) - fsurf.get_height() // 2))
+        self._draw_menu_fireflies(surface, elapsed_time)
+
+    def _draw_menu_button(
+        self,
+        surface: pygame.Surface,
+        rect: pygame.Rect,
+        label: str,
+        selected: bool,
+        elapsed_time: float,
+        accent_color: tuple[int, int, int] = (120, 212, 198),
+    ) -> None:
+        btn_surf = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+        if selected:
+            pulse = 0.65 + 0.35 * math.sin(elapsed_time * 4.5)
+            bg_col = (22, 40, 36, 236)
+            border_col = tuple(min(255, int(c * (0.72 + 0.28 * pulse))) for c in accent_color)
+            border_w = 2
+            text_col = COLOR_PURE_WHITE
+        else:
+            bg_col = (12, 22, 21, 215)
+            border_col = (46, 72, 64)
+            border_w = 1
+            text_col = COLOR_TEXT_MUTED
+
+        pygame.draw.rect(btn_surf, bg_col, btn_surf.get_rect(), border_radius=12)
+        pygame.draw.rect(btn_surf, border_col, btn_surf.get_rect(), border_w, border_radius=12)
+        surface.blit(btn_surf, rect.topleft)
+
+        if selected:
+            dx = rect.x + 22
+            dy = rect.centery
+            diamond = [(dx, dy - 6), (dx + 6, dy), (dx, dy + 6), (dx - 6, dy)]
+            pygame.draw.polygon(surface, accent_color, diamond)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, diamond, 1)
+
+        txt = self.font_heading.render(label, True, text_col)
+        surface.blit(txt, txt.get_rect(center=rect.center))
+
+    def _build_rgb_venn_surface(self) -> pygame.Surface:
+        w, h = 216, 150
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        surf.fill((0, 0, 0, 0))
+
+        base = pygame.Surface((w, h))
+        base.fill((11, 20, 19))
+
+        radius = 40
+        centers = {
+            "r": (w // 2 - 23, h // 2 + 13),
+            "g": (w // 2 + 23, h // 2 + 13),
+            "b": (w // 2, h // 2 - 21),
+        }
+        pure_cols = {
+            "r": (232, 38, 42),
+            "g": (38, 228, 66),
+            "b": (48, 102, 242),
+        }
+
+        for ch in CHANNEL_ORDER:
+            layer = pygame.Surface((w, h))
+            layer.fill((0, 0, 0))
+            pygame.draw.circle(layer, pure_cols[ch], centers[ch], radius)
+            base.blit(layer, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+        lbl_offsets = {
+            "r": (centers["r"][0] - 18, centers["r"][1] + 10),
+            "g": (centers["g"][0] + 18, centers["g"][1] + 10),
+            "b": (centers["b"][0], centers["b"][1] - 18),
+        }
+        for ch in CHANNEL_ORDER:
+            txt = self.font_small.render(CHANNEL_LABELS[ch], True, COLOR_PURE_WHITE)
+            base.blit(txt, txt.get_rect(center=lbl_offsets[ch]))
+
+        center_lbl = self.font_tiny.render("LUZ", True, (14, 22, 20))
+        base.blit(center_lbl, center_lbl.get_rect(center=(w // 2, h // 2 + 2)))
+
+        mask = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=14)
+        surf.blit(base, (0, 0))
+        surf.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        pygame.draw.rect(surf, (58, 92, 82, 228), surf.get_rect(), 1, border_radius=14)
+        return surf
+
+    def draw_sfx_indicator(
+        self,
+        surface: pygame.Surface,
+        sfx_enabled: bool,
+        sfx_muted: bool,
+        hovered: bool = False,
+    ) -> None:
+        """Indicador compacto [M] AUDIO: ON / OFF en la esquina inferior derecha."""
+        rect = self.get_sfx_badge_rect()
+        pill = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+
+        is_on = sfx_enabled and not sfx_muted
+        if not sfx_enabled:
+            label = "[M] AUDIO: --"
+            dot_col = (95, 100, 118)
+            txt_col = (120, 128, 150)
+        elif is_on:
+            label = "[M] AUDIO: ON"
+            dot_col = COLOR_VICTORY
+            txt_col = COLOR_TEXT_PRIMARY
+        else:
+            label = "[M] AUDIO: OFF"
+            dot_col = COLOR_WARNING
+            txt_col = COLOR_TEXT_MUTED
+
+        bg_alpha = 215 if hovered else 175
+        border_col = COLOR_PURE_WHITE if hovered else (54, 84, 76)
+        pygame.draw.rect(pill, (10, 18, 18, bg_alpha), pill.get_rect(), border_radius=7)
+        pygame.draw.rect(pill, (*border_col, 220), pill.get_rect(), 1, border_radius=7)
+        surface.blit(pill, rect.topleft)
+
+        pygame.draw.circle(surface, dot_col, (rect.x + 12, rect.centery), 3)
+        txt = self.font_tiny.render(label, True, txt_col)
+        surface.blit(txt, txt.get_rect(midleft=(rect.x + 21, rect.centery)))
+
+    def draw_crosshair(
+        self,
+        surface: pygame.Surface,
+        mouse_pos: tuple[int, int],
+        color: tuple[int, int, int],
+        elapsed_time: float,
+        overheated: bool = False,
+    ) -> None:
+        mx, my = mouse_pos
+        pulse = int(1.5 * math.sin(elapsed_time * 8.0))
+        r = 11 + pulse
+
+        if overheated:
+            col = COLOR_DANGER if int(elapsed_time * 14) % 2 == 0 else COLOR_WARNING
+            pygame.draw.circle(surface, col, (mx, my), r, 2)
+            pygame.draw.line(surface, col, (mx - 6, my - 6), (mx + 6, my + 6), 2)
+            pygame.draw.line(surface, col, (mx + 6, my - 6), (mx - 6, my + 6), 2)
+            return
+
+        pygame.draw.circle(surface, color, (mx, my), r, 2)
+        pygame.draw.circle(surface, COLOR_PURE_WHITE, (mx, my), 2)
+
+        gap = r - 3
+        ext = r + 6
+        pygame.draw.line(surface, color, (mx - ext, my), (mx - gap, my), 2)
+        pygame.draw.line(surface, color, (mx + gap, my), (mx + ext, my), 2)
+        pygame.draw.line(surface, color, (mx, my - ext), (mx, my - gap), 2)
+        pygame.draw.line(surface, color, (mx, my + gap), (mx, my + ext), 2)
+
+    def draw_hud(
+        self,
+        surface: pygame.Surface,
+        player: Player,
+        time_remaining: float,
+        phase_name: str,
+        enemies_remaining: int | None,
+        boss: Boss | None,
+        elapsed_time: float,
+        pause_hovered: bool = False,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        hud_rect = pygame.Rect(0, 0, SCREEN_WIDTH, HUD_HEIGHT)
+        pygame.draw.rect(surface, COLOR_HUD_BG, hud_rect)
+        pygame.draw.line(surface, COLOR_HUD_BORDER, (0, HUD_HEIGHT - 1), (SCREEN_WIDTH, HUD_HEIGHT - 1), 2)
+
+        # Izquierda: vidas y pausa
+        label_hp = self.font_tiny.render("VIDAS", True, COLOR_TEXT_MUTED)
+        surface.blit(label_hp, (22, 8))
+        for i in range(player.max_hp):
+            hx = 36 + i * 34
+            hy = 37
+            filled = i < player.hp
+            size = 17
+            if filled and player.hp == 1 and int(elapsed_time * 8) % 2 == 0:
+                size = 19
+            draw_heart(surface, hx, hy, size, filled)
+
+        pause_rect = self.get_hud_pause_button_rect()
+        p_bg = (24, 42, 38) if pause_hovered else (14, 24, 24)
+        p_border = COLOR_PURE_WHITE if pause_hovered else (50, 78, 70)
+        p_text_col = COLOR_PURE_WHITE if pause_hovered else COLOR_TEXT_MUTED
+        pygame.draw.rect(surface, p_bg, pause_rect, border_radius=7)
+        pygame.draw.rect(surface, p_border, pause_rect, 1, border_radius=7)
+
+        bar_x = pause_rect.x + 12
+        bar_y = pause_rect.y + 8
+        pygame.draw.rect(surface, p_text_col, (bar_x, bar_y, 3, 12), border_radius=1)
+        pygame.draw.rect(surface, p_text_col, (bar_x + 6, bar_y, 3, 12), border_radius=1)
+        p_lbl = self.font_small.render("Pausa", True, p_text_col)
+        surface.blit(p_lbl, p_lbl.get_rect(midleft=(bar_x + 16, pause_rect.centery)))
+
+        # Indicador compacto de recarga del Dash prismático
+        dash_rect = pygame.Rect(pause_rect.right + 10, 17, 94, 28)
+        pygame.draw.rect(surface, (14, 24, 24), dash_rect, border_radius=7)
+        d_border = (132, 232, 218) if player.dash_ready else (48, 74, 68)
+        pygame.draw.rect(surface, d_border, dash_rect, 1, border_radius=7)
+        d_fill_max = dash_rect.w - 8
+        d_fill_w = int(d_fill_max * player.dash_cooldown_ratio)
+        if d_fill_w > 0:
+            d_bar_col = (120, 230, 216) if player.dash_ready else (74, 118, 112)
+            pygame.draw.rect(surface, d_bar_col, (dash_rect.x + 4, dash_rect.bottom - 5, d_fill_w, 2), border_radius=1)
+        d_txt_col = COLOR_PURE_WHITE if player.dash_ready else COLOR_TEXT_MUTED
+        d_lbl = self.font_tiny.render("DASH · Esp", True, d_txt_col)
+        surface.blit(d_lbl, d_lbl.get_rect(center=(dash_rect.centerx, dash_rect.centery - 2)))
+
+        # Centro: reloj y fase
+        if time_remaining <= 30.0:
+            timer_col = COLOR_DANGER if int(elapsed_time * 6) % 2 == 0 else COLOR_PURE_WHITE
+        elif time_remaining <= 60.0:
+            timer_col = COLOR_WARNING
+        else:
+            timer_col = COLOR_TEXT_PRIMARY
+
+        timer_surf = self.font_timer.render(format_timer(time_remaining), True, timer_col)
+        surface.blit(timer_surf, timer_surf.get_rect(center=(SCREEN_WIDTH // 2, 21)))
+
+        phase_text = phase_name
+        if enemies_remaining is not None:
+            phase_text = f"{phase_name}  ·  Restantes: {enemies_remaining}"
+        phase_surf = self.font_tiny.render(phase_text, True, COLOR_TEXT_MUTED)
+        surface.blit(phase_surf, phase_surf.get_rect(center=(SCREEN_WIDTH // 2, 47)))
+
+        # Derecha: selector RGB
+        if player.is_overheated:
+            lbl_col = COLOR_DANGER if int(elapsed_time * 12) % 2 == 0 else COLOR_WARNING
+            selector_label = self.font_tiny.render("PRISMA SOBRECALENTADO", True, lbl_col)
+        else:
+            selector_label = self.font_tiny.render("LUZ ACTIVA", True, COLOR_TEXT_MUTED)
+        surface.blit(selector_label, selector_label.get_rect(midtop=(SCREEN_WIDTH - 121, 7)))
+
+        box_w, box_h = 62, 28
+        start_x = SCREEN_WIDTH - 222
+        box_y = 26
+        for idx, ch in enumerate(CHANNEL_ORDER):
+            bx = start_x + idx * (box_w + 8)
+            rect = pygame.Rect(bx, box_y, box_w, box_h)
+            is_selected = idx == player.selected_index
+            ch_color = CHANNEL_COLORS[ch]
+
+            bg = (22, 38, 35) if is_selected else (14, 24, 23)
+            pygame.draw.rect(surface, bg, rect, border_radius=7)
+            border_col = ch_color if is_selected else (46, 72, 65)
+            if is_selected and player.switch_cooldown > 0.0:
+                border_col = COLOR_WARNING
+            pygame.draw.rect(surface, border_col, rect, 2 if is_selected else 1, border_radius=7)
+
+            if is_selected and player.switch_cooldown > 0.0:
+                cd_ratio = min(1.0, player.switch_cooldown / max(0.01, COLOR_SWITCH_COOLDOWN))
+                cd_w = max(2, int((box_w - 8) * cd_ratio))
+                pygame.draw.rect(surface, COLOR_WARNING, (bx + 4, box_y + box_h - 4, cd_w, 2), border_radius=1)
+
+            pygame.draw.circle(surface, ch_color, (bx + 15, box_y + box_h // 2), 6 if is_selected else 5)
+            if is_selected:
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, (bx + 15, box_y + box_h // 2), 2)
+            txt = self.font_small.render(
+                f"{idx + 1}·{CHANNEL_LABELS[ch]}",
+                True,
+                COLOR_TEXT_PRIMARY if is_selected else COLOR_TEXT_MUTED,
+            )
+            surface.blit(txt, txt.get_rect(midleft=(bx + 26, box_y + box_h // 2)))
+
+        if boss is not None and boss.alive:
+            self._draw_boss_bar(surface, boss)
+
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def _draw_boss_bar(self, surface: pygame.Surface, boss: Boss) -> None:
+        bar_w = 420
+        bar_h = 18
+        bar_x = (SCREEN_WIDTH - bar_w) // 2
+        bar_y = SCREEN_HEIGHT - 58
+
+        panel = pygame.Surface((bar_w + 30, 58), pygame.SRCALPHA)
+        border_col = (230, 75, 130, 235) if boss.enraged else (96, 152, 140, 225)
+        pygame.draw.rect(panel, (10, 18, 18, 220), panel.get_rect(), border_radius=10)
+        pygame.draw.rect(panel, border_col, panel.get_rect(), 1, border_radius=10)
+        surface.blit(panel, (bar_x - 15, bar_y - 23))
+
+        if boss.in_illusion_phase:
+            title_str = f"LOS 3 TIGRES · Un color en cada uno  ({boss.hp}/{boss.max_hp})"
+            title_col = (255, 215, 110)
+        else:
+            seq_str = " → ".join(CHANNEL_LABELS[ch] for ch in boss.required_sequence)
+            if boss.enraged:
+                title_str = f"TIGRE FURIOSO · Orden {seq_str}  ({boss.hp}/{boss.max_hp})"
+                title_col = (255, 135, 165)
+            else:
+                title_str = f"EL TIGRE DE SOMBRAS · Orden {seq_str}  ({boss.hp}/{boss.max_hp})"
+                title_col = COLOR_TEXT_PRIMARY
+
+        title = self.font_small.render(title_str, True, title_col)
+        surface.blit(title, title.get_rect(midtop=(SCREEN_WIDTH // 2, bar_y - 20)))
+
+        gap = 6
+        seg_w = (bar_w - gap * (boss.max_hp - 1)) // boss.max_hp
+        for i in range(boss.max_hp):
+            sx = bar_x + i * (seg_w + gap)
+            seg_rect = pygame.Rect(sx, bar_y + 2, seg_w, bar_h - 4)
+            if i < boss.hp:
+                fill_col = (210, 60, 145) if boss.flash_timer <= 0.0 else COLOR_PURE_WHITE
+                if boss.enraged and boss.flash_timer <= 0.0:
+                    fill_col = (235, 52, 96)
+                pygame.draw.rect(surface, fill_col, seg_rect, border_radius=4)
+                pygame.draw.rect(surface, (255, 195, 230), seg_rect, 1, border_radius=4)
+            else:
+                pygame.draw.rect(surface, (36, 32, 46), seg_rect, border_radius=4)
+                pygame.draw.rect(surface, (74, 66, 92), seg_rect, 1, border_radius=4)
+
+        mini_w = 110
+        mini_h = 6
+        total_mini_w = mini_w * 3 + 24
+        mini_start_x = (SCREEN_WIDTH - total_mini_w) // 2
+        mini_y = bar_y + 22
+        for idx, ch in enumerate(CHANNEL_ORDER):
+            mx = mini_start_x + idx * (mini_w + 12)
+            bg_rect = pygame.Rect(mx, mini_y, mini_w, mini_h)
+            pygame.draw.rect(surface, (38, 42, 58), bg_rect, border_radius=3)
+            if boss.in_illusion_phase:
+                matching = [t.color_ratio for t in boss.illusion_tigers if t.active_channel == ch]
+                ratio = max(matching) if matching else 0.0
+            else:
+                ratio = boss.rgb.ratio(ch)
+            if ratio > 0.0:
+                fill_rect = pygame.Rect(mx, mini_y, max(2, int(mini_w * ratio)), mini_h)
+                pygame.draw.rect(surface, CHANNEL_COLORS[ch], fill_rect, border_radius=3)
+
+    def draw_phase_banner(
+        self,
+        surface: pygame.Surface,
+        title: str,
+        subtitle: str,
+        timer: float,
+        duration: float,
+    ) -> None:
+        if timer <= 0.0:
+            return
+        progress = 1.0 - (timer / max(0.01, duration))
+        if progress < 0.12:
+            alpha = int(255 * max(0.15, progress / 0.12))
+        elif progress > 0.78:
+            alpha = int(255 * max(0.0, (1.0 - progress) / 0.22))
+        else:
+            alpha = 255
+
+        w, h = 460, 66
+        banner = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(banner, (10, 19, 19, 228), banner.get_rect(), border_radius=12)
+        pygame.draw.rect(banner, (112, 176, 162, 235), banner.get_rect(), 1, border_radius=12)
+
+        t_surf = self.font_heading.render(title, True, COLOR_PURE_WHITE)
+        s_surf = self.font_body.render(subtitle, True, COLOR_TEXT_MUTED)
+        banner.blit(t_surf, t_surf.get_rect(center=(w // 2, 23)))
+        banner.blit(s_surf, s_surf.get_rect(center=(w // 2, 47)))
+
+        if alpha < 255:
+            banner.fill((255, 255, 255, alpha), special_flags=pygame.BLEND_RGBA_MULT)
+
+        surface.blit(banner, banner.get_rect(center=(SCREEN_WIDTH // 2, HUD_HEIGHT + 58)))
+
+    def draw_minimap(
+        self,
+        surface: pygame.Surface,
+        player: Player,
+        pillars: list[PrismPillar],
+        enemies: list[Enemy],
+        boss: Boss | None,
+        camera: Camera,
+        elapsed_time: float,
+    ) -> None:
+        """Minimapa compacto y semitransparente en la esquina inferior izquierda."""
+        mm_w = MINIMAP_WIDTH
+        mm_h = MINIMAP_HEIGHT
+        mm_x = 18
+        mm_y = SCREEN_HEIGHT - mm_h - 18
+
+        panel = pygame.Surface((mm_w, mm_h), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (10, 18, 16, 196), panel.get_rect(), border_radius=8)
+
+        sx = mm_w / float(WORLD_WIDTH)
+        sy = mm_h / float(WORLD_HEIGHT)
+
+        # Borde natural del bosque y referencia sutil del claro central (sin saturar con árboles)
+        arena_r = pygame.Rect(
+            int(ARENA_LEFT * sx),
+            int(ARENA_TOP * sy),
+            max(4, int((ARENA_RIGHT - ARENA_LEFT) * sx)),
+            max(4, int((ARENA_BOTTOM - ARENA_TOP) * sy)),
+        )
+        pygame.draw.rect(panel, (18, 34, 26, 155), arena_r, border_radius=4)
+        pygame.draw.rect(panel, (46, 82, 66, 195), arena_r, 1, border_radius=4)
+
+        clearing_r = max(4, int(CENTER_CLEARING_RADIUS * min(sx, sy)))
+        pygame.draw.circle(panel, (34, 52, 42, 115), (mm_w // 2, mm_h // 2), clearing_r)
+        pygame.draw.circle(panel, (62, 92, 78, 110), (mm_w // 2, mm_h // 2), clearing_r, 1)
+
+        # Área visible actual de la cámara
+        vis = camera.visible_world_rect()
+        vis_r = pygame.Rect(
+            int(vis.x * sx),
+            int(vis.y * sy),
+            max(4, int(vis.w * sx)),
+            max(4, int(vis.h * sy)),
+        )
+        pygame.draw.rect(panel, (152, 202, 188, 76), vis_r, 1)
+
+        # Monolitos prismáticos
+        for pillar in pillars:
+            px = int(pillar.x * sx)
+            py = int(pillar.y * sy)
+            pts = [(px, py - 3), (px + 3, py), (px, py + 3), (px - 3, py)]
+            pygame.draw.polygon(panel, (112, 224, 214, 220), pts)
+
+        # Enemigos activos (más brillantes si ya están iluminados con RGB)
+        for enemy in enemies:
+            if not enemy.alive:
+                continue
+            ex = int(enemy.x * sx)
+            ey = int(enemy.y * sy)
+            if enemy.purifying or enemy.rgb.active_count() > 0:
+                col = COLOR_PURE_WHITE if enemy.purifying else enemy.rgb.get_color()
+                pygame.draw.circle(panel, (*col, 240), (ex, ey), 2)
+            else:
+                pygame.draw.circle(panel, (155, 118, 185, 165), (ex, ey), 2)
+
+        # Jefe Final o Los 3 Tigres
+        if boss is not None and boss.alive:
+            pulse = 1 if int(elapsed_time * 6) % 2 == 0 else 0
+            if boss.in_illusion_phase:
+                for tiger in boss.illusion_tigers:
+                    tx = int(tiger.x * sx)
+                    ty = int(tiger.y * sy)
+                    t_col = tiger.display_color if tiger.active_channel is not None else (210, 115, 255)
+                    r = 3 + pulse
+                    pygame.draw.polygon(panel, (*t_col, 245), [(tx, ty - r), (tx + r, ty), (tx, ty + r), (tx - r, ty)])
+            else:
+                bx = int(boss.x * sx)
+                by = int(boss.y * sy)
+                b_col = (255, 88, 155) if boss.enraged else (215, 95, 245)
+                r = 4 + pulse
+                pygame.draw.polygon(panel, (*b_col, 250), [(bx, by - r), (bx + r, by), (bx, by + r), (bx - r, by)])
+                pygame.draw.polygon(panel, (255, 255, 255, 210), [(bx, by - r), (bx + r, by), (bx, by + r), (bx - r, by)], 1)
+
+        # Jugador + dirección de mira
+        plx = int(player.x * sx)
+        ply = int(player.y * sy)
+        aim_x = int(plx + math.cos(player.aim_angle) * 6)
+        aim_y = int(ply + math.sin(player.aim_angle) * 6)
+        pygame.draw.line(panel, (*player.selected_color, 210), (plx, ply), (aim_x, aim_y), 1)
+        pygame.draw.circle(panel, (255, 255, 255, 250), (plx, ply), 3)
+        pygame.draw.circle(panel, (*player.selected_color, 255), (plx, ply), 2)
+
+        pygame.draw.rect(panel, (62, 102, 88, 225), panel.get_rect(), 1, border_radius=8)
+        surface.blit(panel, (mm_x, mm_y))
+
+    def draw_boss_offscreen_arrows(
+        self,
+        surface: pygame.Surface,
+        boss: Boss | None,
+        camera: Camera,
+        elapsed_time: float,
+    ) -> None:
+        """Dibuja una flecha discreta en el borde cuando el Jefe (o un Tigre) está fuera de vista."""
+        if boss is None or not boss.alive:
+            return
+
+        targets: list[tuple[float, float, tuple[int, int, int]]] = []
+        if boss.in_illusion_phase:
+            for tiger in boss.illusion_tigers:
+                col = tiger.display_color if tiger.active_channel is not None else (215, 115, 255)
+                targets.append((tiger.x, tiger.y, col))
+        else:
+            col = (255, 92, 148) if boss.enraged else (215, 105, 245)
+            targets.append((boss.x, boss.y, col))
+
+        view_cx = SCREEN_WIDTH * 0.5
+        view_cy = HUD_HEIGHT + (SCREEN_HEIGHT - HUD_HEIGHT) * 0.5
+        pad_x = 26.0
+        pad_top = HUD_HEIGHT + 24.0
+        pad_bottom = SCREEN_HEIGHT - 26.0
+        half_w = view_cx - pad_x
+        half_h = (pad_bottom - pad_top) * 0.5
+        mid_y = (pad_top + pad_bottom) * 0.5
+        pulse = 0.75 + 0.25 * math.sin(elapsed_time * 7.5)
+
+        for wx, wy, color in targets:
+            sx, sy = camera.world_to_screen(wx, wy)
+            # Solo mostrar flecha si está fuera del viewport visible
+            if 10 <= sx <= SCREEN_WIDTH - 10 and HUD_HEIGHT + 6 <= sy <= SCREEN_HEIGHT - 10:
+                continue
+
+            dx = sx - view_cx
+            dy = sy - mid_y
+            if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+                continue
+
+            scale_x = half_w / abs(dx) if abs(dx) > 1e-4 else 1e9
+            scale_y = half_h / abs(dy) if abs(dy) > 1e-4 else 1e9
+            t = min(scale_x, scale_y)
+            ax = view_cx + dx * t
+            ay = mid_y + dy * t
+            ang = math.atan2(dy, dx)
+
+            cos_a = math.cos(ang)
+            sin_a = math.sin(ang)
+            size = 11.0 * (0.92 + 0.14 * pulse)
+            local = [
+                (size * 1.15, 0.0),
+                (-size * 0.75, -size * 0.72),
+                (-size * 0.35, 0.0),
+                (-size * 0.75, size * 0.72),
+            ]
+            pts = [
+                (int(ax + px * cos_a - py * sin_a), int(ay + px * sin_a + py * cos_a))
+                for px, py in local
+            ]
+            pygame.draw.polygon(surface, color, pts)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, pts, 1)
+
+    def draw_start_screen(
+        self,
+        surface: pygame.Surface,
+        selected_index: int,
+        elapsed_time: float,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        self._draw_menu_background(surface, elapsed_time)
+
+        # Título con halo prismático sutil
+        cx = SCREEN_WIDTH // 2
+        title_y = 82
+        echo_r = self.font_title.render("Light in the shadow", True, (115, 32, 42))
+        echo_b = self.font_title.render("Light in the shadow", True, (34, 62, 130))
+        title = self.font_title.render("Light in the shadow", True, COLOR_PURE_WHITE)
+        surface.blit(echo_r, echo_r.get_rect(center=(cx - 2, title_y + 1)))
+        surface.blit(echo_b, echo_b.get_rect(center=(cx + 2, title_y - 1)))
+        surface.blit(title, title.get_rect(center=(cx, title_y)))
+
+        pygame.draw.line(surface, (52, 92, 82), (cx - 132, 122), (cx - 12, 122), 1)
+        pygame.draw.line(surface, (52, 92, 82), (cx + 12, 122), (cx + 132, 122), 1)
+        pygame.draw.polygon(
+            surface,
+            (110, 214, 200),
+            [(cx, 117), (cx + 6, 122), (cx, 127), (cx - 6, 122)],
+        )
+
+        surface.blit(self._rgb_diagram, self._rgb_diagram.get_rect(center=(cx, 224)))
+
+        accents = (CHANNEL_COLORS["r"], CHANNEL_COLORS["g"], CHANNEL_COLORS["b"])
+        rects = self.get_main_menu_rects()
+        for idx, (label, rect) in enumerate(zip(MAIN_MENU_OPTIONS, rects)):
+            self._draw_menu_button(
+                surface,
+                rect,
+                label,
+                selected=(idx == selected_index),
+                elapsed_time=elapsed_time,
+                accent_color=accents[idx % len(accents)],
+            )
+
+        hint = self.font_tiny.render(
+            "WASD: Mover  ·  Espacio / Shift: Dash  ·  Enter o Clic: Elegir",
+            True,
+            COLOR_TEXT_MUTED,
+        )
+        surface.blit(hint, hint.get_rect(center=(cx, 588)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_instructions_screen(
+        self,
+        surface: pygame.Surface,
+        back_hovered: bool,
+        elapsed_time: float,
+        from_pause: bool = False,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        self._draw_menu_background(surface, elapsed_time)
+
+        title = self.font_title.render("Instrucciones", True, COLOR_PURE_WHITE)
+        subtitle = self.font_subtitle.render(
+            "Mezcla las tres luces primarias para disipar las sombras del bosque",
+            True,
+            (156, 194, 182),
+        )
+        surface.blit(title, title.get_rect(center=(SCREEN_WIDTH // 2, 62)))
+        surface.blit(subtitle, subtitle.get_rect(center=(SCREEN_WIDTH // 2, 104)))
+
+        card = pygame.Rect(0, 0, 844, 396)
+        card.center = (SCREEN_WIDTH // 2, 334)
+        card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        pygame.draw.rect(card_surf, (11, 20, 19, 232), card_surf.get_rect(), border_radius=16)
+        pygame.draw.rect(card_surf, (54, 88, 78, 235), card_surf.get_rect(), 1, border_radius=16)
+        surface.blit(card_surf, card.topleft)
+
+        # Izquierda: diagrama RGB y reacciones
+        left_cx = card.x + 148
+        surface.blit(self._rgb_diagram, self._rgb_diagram.get_rect(center=(left_cx, card.y + 104)))
+
+        combos = [
+            ("R + G", "Amarillo · Ilumina el bosque", (255, 242, 52)),
+            ("R + B", "Magenta · Atrae sombras cercanas", (252, 62, 242)),
+            ("G + B", "Cian · Congela por un instante", (48, 242, 255)),
+            ("R + G + B", "Blanco · Purifica y libera chispas", COLOR_PURE_WHITE),
+        ]
+        for i, (pair, result, col) in enumerate(combos):
+            cy = card.y + 198 + i * 44
+            pygame.draw.circle(surface, col, (card.x + 30, cy + 9), 5)
+            pygame.draw.circle(surface, (230, 236, 248), (card.x + 30, cy + 9), 5, 1)
+            txt_p = self.font_small.render(pair, True, col)
+            txt_r = self.font_tiny.render(result, True, COLOR_TEXT_PRIMARY if i == 3 else COLOR_TEXT_MUTED)
+            surface.blit(txt_p, (card.x + 44, cy))
+            surface.blit(txt_r, (card.x + 44, cy + 17))
+
+        div_x = card.x + 296
+        pygame.draw.line(surface, (42, 68, 60), (div_x, card.y + 26), (div_x, card.bottom - 26), 1)
+
+        # Derecha: reglas en tono natural
+        right_x = div_x + 26
+        h_rules = self.font_heading.render("Cómo jugar", True, COLOR_PURE_WHITE)
+        surface.blit(h_rules, (right_x, card.y + 22))
+
+        rules_lines = [
+            ("• Rojo empuja, Verde frena y Azul atraviesa y rebota.", COLOR_TEXT_PRIMARY),
+            ("• Purificar sombras en Blanco devuelve energía al prisma.", COLOR_VICTORY),
+            ("• No repitas un color ya encendido o la sombra se abalanzará.", COLOR_DANGER),
+            ("• Usa Espacio o Shift para hacer un dash y cruzar charcos.", (145, 232, 255)),
+            ("• Usa monolitos rúnicos para reflejar rayos y árboles de cobertura.", (148, 224, 212)),
+            ("• Ante el Tigre, sigue el orden sobre él y separa sus ilusiones.", COLOR_PURE_WHITE),
+            ("• Recuperas 1 vida al superar cada oleada. ¡Vence a tiempo!", COLOR_TEXT_MUTED),
+        ]
+        for i, (line, col) in enumerate(rules_lines):
+            txt = self.font_body.render(line, True, col)
+            surface.blit(txt, (right_x, card.y + 64 + i * 44))
+
+        back_rect = self.get_back_button_rect()
+        back_label = "Volver a la pausa" if from_pause else "Volver al menú"
+        self._draw_menu_button(
+            surface,
+            back_rect,
+            back_label,
+            selected=back_hovered,
+            elapsed_time=elapsed_time,
+            accent_color=CHANNEL_COLORS["g"],
+        )
+        hint_text = "ESC para volver a la partida pausada" if from_pause else "ESC para regresar"
+        hint = self.font_tiny.render(hint_text, True, COLOR_TEXT_MUTED)
+        surface.blit(hint, hint.get_rect(center=(SCREEN_WIDTH // 2, 616)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_controls_screen(
+        self,
+        surface: pygame.Surface,
+        back_hovered: bool,
+        elapsed_time: float,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        self._draw_menu_background(surface, elapsed_time)
+
+        title = self.font_title.render("Controles", True, COLOR_PURE_WHITE)
+        surface.blit(title, title.get_rect(center=(SCREEN_WIDTH // 2, 66)))
+
+        card = pygame.Rect(0, 0, 700, 392)
+        card.center = (SCREEN_WIDTH // 2, 336)
+        card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        pygame.draw.rect(card_surf, (11, 20, 19, 232), card_surf.get_rect(), border_radius=16)
+        pygame.draw.rect(card_surf, (54, 88, 78, 235), card_surf.get_rect(), 1, border_radius=16)
+        surface.blit(card_surf, card.topleft)
+
+        controls = [
+            ("WASD / Flechas", "Moverse por el bosque"),
+            ("Mouse", "Apuntar la linterna direccional"),
+            ("Clic Izquierdo", "Disparar un rayo de luz"),
+            ("Espacio / Shift", "Dash prismático"),
+            ("1 / 2 / 3 o Rueda", "Cambiar entre Rojo, Verde y Azul"),
+            ("M", "Silenciar o activar el sonido"),
+            ("P / ESC", "Pausar o reanudar la partida"),
+        ]
+
+        start_y = card.y + 24
+        row_h = 50
+        for i, (key_txt, desc_txt) in enumerate(controls):
+            y = start_y + i * row_h
+            badge = pygame.Rect(card.x + 36, y, 186, 34)
+            pygame.draw.rect(surface, (18, 32, 30), badge, border_radius=8)
+            border_c = (104, 208, 196) if key_txt in ("P / ESC", "M", "Espacio / Shift") else (62, 102, 90)
+            pygame.draw.rect(surface, border_c, badge, 1, border_radius=8)
+
+            k_surf = self.font_small.render(key_txt, True, COLOR_TEXT_PRIMARY)
+            d_surf = self.font_body.render(desc_txt, True, COLOR_TEXT_MUTED)
+            surface.blit(k_surf, k_surf.get_rect(center=badge.center))
+            surface.blit(d_surf, d_surf.get_rect(midleft=(badge.right + 22, badge.centery)))
+
+            if i < len(controls) - 1:
+                sep_y = y + row_h - 11
+                pygame.draw.line(surface, (30, 50, 44), (card.x + 36, sep_y), (card.right - 36, sep_y), 1)
+
+        back_rect = self.get_back_button_rect()
+        self._draw_menu_button(
+            surface,
+            back_rect,
+            "Volver al menú",
+            selected=back_hovered,
+            elapsed_time=elapsed_time,
+            accent_color=CHANNEL_COLORS["b"],
+        )
+        hint = self.font_tiny.render("ESC para regresar", True, COLOR_TEXT_MUTED)
+        surface.blit(hint, hint.get_rect(center=(SCREEN_WIDTH // 2, 616)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_pause_screen(
+        self,
+        surface: pygame.Surface,
+        selected_index: int,
+        phase_name: str,
+        time_remaining: float,
+        elapsed_time: float,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        """Menú de pausa con atmósfera de bosque nocturno sobre la partida congelada."""
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((*NIGHT_TINT_COLOR, 202))
+        surface.blit(overlay, (0, 0))
+        self._draw_menu_fireflies(surface, elapsed_time, intensity=0.85)
+
+        card = pygame.Rect(0, 0, 390, 380)
+        card.center = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+        card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        pygame.draw.rect(card_surf, (11, 20, 19, 242), card_surf.get_rect(), border_radius=16)
+        pygame.draw.rect(card_surf, (74, 134, 120, 235), card_surf.get_rect(), 2, border_radius=16)
+        surface.blit(card_surf, card.topleft)
+        pygame.draw.line(surface, (46, 82, 74), (card.x + 42, card.y + 98), (card.right - 42, card.y + 98), 1)
+
+        heading = self.font_title.render("Pausa", True, COLOR_PURE_WHITE)
+        surface.blit(heading, heading.get_rect(center=(card.centerx, card.y + 44)))
+
+        status = self.font_tiny.render(
+            f"{phase_name}  ·  {format_timer(time_remaining)}",
+            True,
+            COLOR_TEXT_MUTED,
+        )
+        surface.blit(status, status.get_rect(center=(card.centerx, card.y + 82)))
+
+        accents = (
+            CHANNEL_COLORS["g"],
+            (155, 220, 255),
+            CHANNEL_COLORS["b"],
+            CHANNEL_COLORS["r"],
+        )
+        rects = self.get_pause_menu_rects()
+        for idx, (label, rect) in enumerate(zip(PAUSE_MENU_OPTIONS, rects)):
+            self._draw_menu_button(
+                surface,
+                rect,
+                label,
+                selected=(idx == selected_index),
+                elapsed_time=elapsed_time,
+                accent_color=accents[idx % len(accents)],
+            )
+
+        hint = self.font_tiny.render("Espacio / Shift: Dash  ·  P / ESC: Continuar", True, COLOR_TEXT_MUTED)
+        surface.blit(hint, hint.get_rect(center=(card.centerx, card.bottom - 22)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_end_screen(
+        self,
+        surface: pygame.Surface,
+        victory: bool,
+        time_remaining: float,
+        reason: str,
+        phase_name: str,
+        purified_count: int,
+        player_hp: int,
+        elapsed_time: float,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((*NIGHT_TINT_COLOR, 214))
+        surface.blit(overlay, (0, 0))
+        self._draw_menu_fireflies(surface, elapsed_time, intensity=1.0 if victory else 0.55)
+
+        card = pygame.Rect(0, 0, 560, 344)
+        card.center = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+        accent = COLOR_VICTORY if victory else COLOR_DANGER
+        card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        pygame.draw.rect(card_surf, (11, 20, 19, 244), card_surf.get_rect(), border_radius=16)
+        pygame.draw.rect(card_surf, (*accent, 238), card_surf.get_rect(), 2, border_radius=16)
+        surface.blit(card_surf, card.topleft)
+        pygame.draw.line(surface, (44, 76, 68), (card.x + 48, card.y + 124), (card.right - 48, card.y + 124), 1)
+
+        heading_txt = "¡Victoria!" if victory else "Derrota"
+        heading = self.font_title.render(heading_txt, True, accent)
+        surface.blit(heading, heading.get_rect(center=(card.centerx, card.y + 54)))
+
+        sub_surf = self.font_body.render(reason, True, COLOR_TEXT_PRIMARY)
+        surface.blit(sub_surf, sub_surf.get_rect(center=(card.centerx, card.y + 102)))
+
+        time_used = MAX_GAME_TIME - max(0.0, time_remaining)
+        stats = [
+            f"Tiempo restante:  {format_timer(time_remaining, show_tenths=True)}",
+            f"Duración:  {format_timer(time_used, show_tenths=True)}",
+            f"Fase alcanzada:  {phase_name}",
+            f"Sombras purificadas:  {purified_count}   ·   Vidas:  {player_hp}/3",
+        ]
+        for i, line in enumerate(stats):
+            col = COLOR_PURE_WHITE if (victory and i == 0) else COLOR_TEXT_MUTED
+            s_txt = self.font_body.render(line, True, col)
+            surface.blit(s_txt, s_txt.get_rect(center=(card.centerx, card.y + 150 + i * 29)))
+
+        pulse = 0.65 + 0.35 * math.sin(elapsed_time * 4.5)
+        prompt_col = (int(200 + 55 * pulse), int(215 + 40 * pulse), 255)
+        restart_txt = self.font_heading.render("Pulsa R para jugar de nuevo", True, prompt_col)
+        menu_txt = self.font_tiny.render("o ESC para volver al inicio", True, COLOR_TEXT_MUTED)
+        surface.blit(restart_txt, restart_txt.get_rect(center=(card.centerx, card.bottom - 52)))
+        surface.blit(menu_txt, menu_txt.get_rect(center=(card.centerx, card.bottom - 24)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
