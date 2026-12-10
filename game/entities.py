@@ -25,9 +25,17 @@ from game.settings import (
     BOSS_BULLET_SPEED,
     BOSS_BURST_BULLET_SPEED,
     BOSS_BURST_COUNT_BASE,
+    BOSS_DEATH_DURATION,
     BOSS_ENRAGE_BREATHER_DURATION,
     BOSS_ENRAGED_SPEED_BONUS,
     BOSS_FLASH_DURATION,
+    BOSS_ILLUSION_PHASE1_HP,
+    BOSS_ILLUSION_PHASE2_HP,
+    BOSS_INTANGIBLE_DASH_DURATION,
+    BOSS_INTANGIBLE_DASH_SPEED,
+    BOSS_INTANGIBLE_DASH_TELEGRAPH,
+    BOSS_INTANGIBLE_DURATION,
+    BOSS_INTANGIBLE_INTERVAL,
     BOSS_MAX_HP,
     BOSS_MIN_SHOOT_COOLDOWN,
     BOSS_PUNISH_FAN_SPEED,
@@ -75,8 +83,13 @@ from game.settings import (
     HUD_HEIGHT,
     ILLUSION_COLOR_DURATION,
     ILLUSION_CONVERGE_DURATION,
+    ILLUSION_ORBIT_SPEED_PHASE1,
+    ILLUSION_ORBIT_SPEED_PHASE2,
+    ILLUSION_SHOOT_INTERVAL_PHASE1,
+    ILLUSION_SHOOT_INTERVAL_PHASE2,
     ILLUSION_SWAP_BLINK_TIME,
     ILLUSION_SWAP_INTERVAL,
+    ILLUSION_SWAP_INTERVAL_FAST,
     ILLUSION_TIGER_RADIUS,
     JUMPER_AIR_DURATION,
     JUMPER_JUMP_HEIGHT,
@@ -97,8 +110,11 @@ from game.settings import (
     MINI_ECHO_SPAWN_INVULN,
     MIRROR_HALF_LENGTH,
     MIRROR_HALF_THICKNESS,
+    OVERCHARGE_BULLET_SPEED_MULT,
+    OVERCHARGE_DURATION,
     PILLAR_AVOID_FORCE,
     PILLAR_AVOID_RADIUS,
+    PIXEL_SCALE,
     PLAYER_BULLET_RADIUS,
     PLAYER_BULLET_SPEED,
     PLAYER_FIRE_COOLDOWN,
@@ -130,6 +146,7 @@ from game.settings import (
     SEPARATION_RADIUS,
     TREE_AVOID_FORCE,
     TREE_AVOID_RADIUS,
+    USE_PIXEL_ART_CHARACTERS,
     VIRAL_ECHO_RADIUS,
     VOICE_BANK_SHOT_CHANCE,
     VOICE_BULLET_SPEED,
@@ -139,6 +156,16 @@ from game.settings import (
     VOICE_SHOOT_COOLDOWN,
     compute_additive_color,
 )
+from game.sprite_loader import get_sprite_assets
+
+
+def _angle_to_cardinal(angle: float) -> str:
+    """Convierte un ángulo en radianes a dirección cardinal ('right', 'left', 'down', 'up')."""
+    cos_a = math.cos(angle)
+    sin_a = math.sin(angle)
+    if abs(cos_a) >= abs(sin_a):
+        return "right" if cos_a >= 0.0 else "left"
+    return "down" if sin_a >= 0.0 else "up"
 
 
 def hsv_color(hue: float, sat: float = 0.92, val: float = 1.0) -> tuple[int, int, int]:
@@ -861,13 +888,20 @@ class RumorPuddle:
 
 
 class RainbowOrb:
-    """Orbe arcoíris soltado por el Enemigo Portador en Ronda 1."""
+    """Orbe de Power-up soltado por el Enemigo Portador en Ronda 1.
+
+    Tipos soportados ('orb_type'):
+    - 'rainbow': Orbe Arcoíris (embestida letal + 3.0 s invulnerabilidad).
+    - 'overcharge': Orbe de Sobrecarga Prismática (cian/blanco eléctrico, 6.0 s).
+    - 'white_pulse': Orbe de Pulso Blanco (dorado/blanco, onda 360° instantánea).
+    """
 
     def __init__(
         self,
         x: float,
         y: float,
         lifetime: float = RAINBOW_ORB_DURATION,
+        orb_type: str = "rainbow",
     ) -> None:
         pad = RAINBOW_ORB_RADIUS + 12.0
         self.x = max(ARENA_LEFT + pad, min(ARENA_RIGHT - pad, x))
@@ -875,6 +909,7 @@ class RainbowOrb:
         self.radius = RAINBOW_ORB_RADIUS
         self.lifetime = lifetime
         self.max_lifetime = max(0.01, lifetime)
+        self.orb_type = orb_type
         self.age = 0.0
         self.alive = True
 
@@ -887,6 +922,12 @@ class RainbowOrb:
             self.alive = False
 
     def current_color(self, elapsed_time: float) -> tuple[int, int, int]:
+        if self.orb_type == "overcharge":
+            p = 0.5 + 0.5 * math.sin(elapsed_time * 8.5 + self.age)
+            return (int(42 + 95 * p), int(235 + 20 * p), 255)
+        if self.orb_type == "white_pulse":
+            p = 0.5 + 0.5 * math.sin(elapsed_time * 7.2 + self.age)
+            return (255, int(212 + 38 * p), int(86 + 115 * p))
         return hsv_color((elapsed_time * 1.35 + self.age * 0.4) % 1.0, 0.92, 1.0)
 
     def draw(
@@ -905,38 +946,91 @@ class RainbowOrb:
         sx = self.x - cam_x
         sy = self.y - cam_y + bob
         sw, sh = surface.get_size()
-        if sx < -48 or sx > sw + 48 or sy < -48 or sy > sh + 48:
+        if sx < -56 or sx > sw + 56 or sy < -56 or sy > sh + 56:
             return
 
         col1 = self.current_color(elapsed_time)
-        col2 = hsv_color((elapsed_time * 1.35 + 0.33) % 1.0, 0.92, 1.0)
         ix, iy = int(sx), int(sy)
 
         # Sombra sutil en el suelo
         pygame.draw.ellipse(
             surface,
             (10, 14, 18),
-            (int(self.x - cam_x) - 10, int(self.y - cam_y) + 8, 20, 8),
+            (int(self.x - cam_x) - 11, int(self.y - cam_y) + 9, 22, 8),
         )
 
-        # Halo iridiscente
-        halo_r = int(self.radius * (1.85 + 0.22 * math.sin(elapsed_time * 7.0)))
-        halo = pygame.Surface((halo_r * 2 + 4, halo_r * 2 + 4), pygame.SRCALPHA)
-        pygame.draw.circle(halo, (*col1, 105), (halo_r + 2, halo_r + 2), halo_r)
-        pygame.draw.circle(halo, (*col2, 145), (halo_r + 2, halo_r + 2), int(halo_r * 0.65), 2)
-        surface.blit(halo, (ix - halo_r - 2, iy - halo_r - 2))
-
-        # Gema prismática rotatoria
         r = self.radius
-        pts = _rotate_points(
-            [(0, -r), (r * 0.85, 0), (0, r), (-r * 0.85, 0)],
-            elapsed_time * 2.2,
-            sx,
-            sy,
-        )
-        pygame.draw.polygon(surface, col1, pts)
-        pygame.draw.polygon(surface, COLOR_PURE_WHITE, pts, 2)
-        pygame.draw.circle(surface, COLOR_PURE_WHITE, (ix, iy), 4)
+        halo_r = int(r * (1.92 + 0.22 * math.sin(elapsed_time * 7.0)))
+        halo = pygame.Surface((halo_r * 2 + 4, halo_r * 2 + 4), pygame.SRCALPHA)
+        hc = halo_r + 2
+
+        if self.orb_type == "overcharge":
+            # Cian / Blanco eléctrico con rayo interno
+            pygame.draw.circle(halo, (36, 225, 255, 108), (hc, hc), halo_r)
+            pygame.draw.circle(halo, (200, 252, 255, 165), (hc, hc), int(halo_r * 0.72), 2)
+            surface.blit(halo, (ix - hc, iy - hc))
+
+            hex_pts = [
+                (
+                    int(sx + math.cos(elapsed_time * 1.8 + i * (math.tau / 6.0)) * (r + 1)),
+                    int(sy + math.sin(elapsed_time * 1.8 + i * (math.tau / 6.0)) * (r + 1)),
+                )
+                for i in range(6)
+            ]
+            pygame.draw.polygon(surface, (18, 86, 118), hex_pts)
+            pygame.draw.polygon(surface, col1, hex_pts, 2)
+            # Ícono de rayo eléctrico blanco-cian en el centro
+            bolt = [
+                (ix + 2, iy - 9),
+                (ix - 5, iy + 1),
+                (ix, iy + 1),
+                (ix - 2, iy + 9),
+                (ix + 5, iy - 1),
+                (ix, iy - 1),
+            ]
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, bolt)
+            pygame.draw.polygon(surface, (90, 248, 255), bolt, 1)
+        elif self.orb_type == "white_pulse":
+            # Dorado / Blanco radiante con ícono de onda/estrella 360°
+            pygame.draw.circle(halo, (255, 212, 84, 112), (hc, hc), halo_r)
+            pulse_ring_r = max(6, int(halo_r * (0.45 + 0.45 * ((elapsed_time * 1.6) % 1.0))))
+            pygame.draw.circle(halo, (255, 248, 210, 175), (hc, hc), pulse_ring_r, 2)
+            surface.blit(halo, (ix - hc, iy - hc))
+
+            pygame.draw.circle(surface, (96, 72, 24), (ix, iy), r)
+            pygame.draw.circle(surface, col1, (ix, iy), r, 2)
+            # Ícono de estrella radiante 360°
+            star_pts: list[tuple[int, int]] = []
+            for i in range(8):
+                ang = elapsed_time * 1.4 + i * (math.tau / 8.0)
+                rad = (r * 0.78) if (i % 2 == 0) else (r * 0.34)
+                star_pts.append((int(sx + math.cos(ang) * rad), int(sy + math.sin(ang) * rad)))
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, star_pts)
+            pygame.draw.circle(surface, (255, 224, 96), (ix, iy), 3)
+        else:
+            # Orbe Arcoíris: halo iridiscente + gema prismática con tríada RGB
+            col2 = hsv_color((elapsed_time * 1.35 + 0.33) % 1.0, 0.92, 1.0)
+            pygame.draw.circle(halo, (*col1, 105), (hc, hc), halo_r)
+            pygame.draw.circle(halo, (*col2, 145), (hc, hc), int(halo_r * 0.65), 2)
+            surface.blit(halo, (ix - hc, iy - hc))
+
+            pts = _rotate_points(
+                [(0, -r - 1), (r * 0.90, 0), (0, r + 1), (-r * 0.90, 0)],
+                elapsed_time * 2.2,
+                sx,
+                sy,
+            )
+            pygame.draw.polygon(surface, col1, pts)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, pts, 2)
+            for idx, ch in enumerate(CHANNEL_ORDER):
+                a = elapsed_time * 3.0 + idx * (math.tau / 3.0)
+                dx = int(sx + math.cos(a) * 4.5)
+                dy = int(sy + math.sin(a) * 4.5)
+                pygame.draw.circle(surface, CHANNEL_COLORS[ch], (dx, dy), 2)
+            pygame.draw.circle(surface, COLOR_PURE_WHITE, (ix, iy), 3)
+
+
+PowerUpOrb = RainbowOrb
 
 
 class ShadowSpikeZone:
@@ -1281,6 +1375,9 @@ class Player:
         self.dash_ghosts: list[dict[str, object]] = []
         self.move_dir_x = 0.0
         self.move_dir_y = 0.0
+        self.anim_time = 0.0
+        self.facing_dir = "down"
+        self._is_moving = False
 
         # Modo Arcoíris (Power-up temporal en Ronda 1) + escudo de 3 s de invulnerabilidad total
         self.rainbow_timer = 0.0
@@ -1289,6 +1386,11 @@ class Player:
         self.rainbow_trail_timer = 0.0
         self.rainbow_trail: list[dict[str, object]] = []
         self._rainbow_age = 0.0
+
+        # Sobrecarga Prismática (Power-up Cian/Blanco eléctrico: 6.0 s sin sobrecalentamiento, sin CD de color y +25% vel. balas)
+        self.overcharge_timer = 0.0
+        # Pulso Blanco: destello radial dorado/blanco alrededor del jugador al activarlo
+        self.white_pulse_aura_timer = 0.0
 
     @property
     def selected_channel(self) -> str:
@@ -1318,7 +1420,17 @@ class Player:
 
     @property
     def is_overheated(self) -> bool:
-        return self.overheat_timer > 0.0
+        return self.overheat_timer > 0.0 and not self.is_overcharged
+
+    @property
+    def is_overcharged(self) -> bool:
+        return self.overcharge_timer > 0.0
+
+    @property
+    def overcharge_ratio(self) -> float:
+        if self.overcharge_timer <= 0.0:
+            return 0.0
+        return max(0.0, min(1.0, self.overcharge_timer / max(0.01, OVERCHARGE_DURATION)))
 
     @property
     def energy_ratio(self) -> float:
@@ -1353,24 +1465,33 @@ class Player:
         self.rainbow_invuln_timer = max(self.rainbow_invuln_timer, min(duration, invuln_duration))
         self.rainbow_invuln_just_ended = False
 
+    def activate_overcharge(self, duration: float = OVERCHARGE_DURATION) -> None:
+        self.overcharge_timer = max(self.overcharge_timer, duration)
+        self.overheat_timer = 0.0
+        self.energy = self.max_energy
+        self.switch_cooldown = 0.0
+
+    def trigger_white_pulse_aura(self, duration: float = 0.65) -> None:
+        self.white_pulse_aura_timer = max(self.white_pulse_aura_timer, duration)
+
     def rainbow_color(self, elapsed_time: float, offset: float = 0.0) -> tuple[int, int, int]:
         return hsv_color((elapsed_time * 1.8 + offset) % 1.0, 0.92, 1.0)
 
     def select_channel(self, channel: str) -> bool:
-        if self.switch_cooldown > 0.0 or channel not in CHANNEL_ORDER:
+        if (not self.is_overcharged and self.switch_cooldown > 0.0) or channel not in CHANNEL_ORDER:
             return False
         new_idx = CHANNEL_ORDER.index(channel)
         if new_idx == self.selected_index:
             return False
         self.selected_index = new_idx
-        self.switch_cooldown = COLOR_SWITCH_COOLDOWN
+        self.switch_cooldown = 0.0 if self.is_overcharged else COLOR_SWITCH_COOLDOWN
         return True
 
     def cycle_channel(self, step: int) -> bool:
-        if self.switch_cooldown > 0.0 or step == 0:
+        if (not self.is_overcharged and self.switch_cooldown > 0.0) or step == 0:
             return False
         self.selected_index = (self.selected_index + step) % len(CHANNEL_ORDER)
-        self.switch_cooldown = COLOR_SWITCH_COOLDOWN
+        self.switch_cooldown = 0.0 if self.is_overcharged else COLOR_SWITCH_COOLDOWN
         return True
 
     def try_dash(self, keys: pygame.key.ScancodeWrapper | None = None) -> bool:
@@ -1414,6 +1535,8 @@ class Player:
                 "x": self.x,
                 "y": self.y,
                 "angle": self.aim_angle,
+                "dir": self.facing_dir,
+                "channel": ch,
                 "color": CHANNEL_COLORS[ch],
                 "life": 0.24,
                 "max_life": 0.24,
@@ -1554,6 +1677,10 @@ class Player:
         if dx != 0.0 or dy != 0.0:
             self.aim_angle = math.atan2(dy, dx)
 
+        self._is_moving = (length > 0.01) or (self.dash_timer > 0.0)
+        self.facing_dir = _angle_to_cardinal(self.aim_angle)
+        self.anim_time += dt * (9.5 if self._is_moving else 5.2)
+
         if self.invuln_timer > 0.0:
             self.invuln_timer = max(0.0, self.invuln_timer - dt)
         if self.fire_timer > 0.0:
@@ -1562,6 +1689,14 @@ class Player:
             self.switch_cooldown = max(0.0, self.switch_cooldown - dt)
         if self.recoil_offset > 0.0:
             self.recoil_offset = max(0.0, self.recoil_offset - 28.0 * dt)
+
+        if self.overcharge_timer > 0.0:
+            self.overcharge_timer = max(0.0, self.overcharge_timer - dt)
+            self.overheat_timer = 0.0
+            self.energy = self.max_energy
+            self.switch_cooldown = 0.0
+        if self.white_pulse_aura_timer > 0.0:
+            self.white_pulse_aura_timer = max(0.0, self.white_pulse_aura_timer - dt)
 
         if self.overheat_timer > 0.0:
             self.overheat_timer = max(0.0, self.overheat_timer - dt)
@@ -1579,19 +1714,24 @@ class Player:
 
         self.fire_timer = PLAYER_FIRE_COOLDOWN
         self.recoil_offset = 4.5
-        self.energy = max(0.0, self.energy - PRISM_SHOT_COST)
-        self.regen_delay_timer = PRISM_REGEN_DELAY
 
         just_overheated = False
-        if self.energy <= 0.0:
-            self.overheat_timer = PRISM_OVERHEAT_DURATION
-            just_overheated = True
+        if self.is_overcharged:
+            self.energy = self.max_energy
+            self.overheat_timer = 0.0
+        else:
+            self.energy = max(0.0, self.energy - PRISM_SHOT_COST)
+            self.regen_delay_timer = PRISM_REGEN_DELAY
+            if self.energy <= 0.0:
+                self.overheat_timer = PRISM_OVERHEAT_DURATION
+                just_overheated = True
 
         muzzle_dist = self.radius + 8
         bx = self.x + math.cos(self.aim_angle) * muzzle_dist
         by = self.y + math.sin(self.aim_angle) * muzzle_dist
-        vx = math.cos(self.aim_angle) * PLAYER_BULLET_SPEED
-        vy = math.sin(self.aim_angle) * PLAYER_BULLET_SPEED
+        bullet_speed = PLAYER_BULLET_SPEED * (OVERCHARGE_BULLET_SPEED_MULT if self.is_overcharged else 1.0)
+        vx = math.cos(self.aim_angle) * bullet_speed
+        vy = math.sin(self.aim_angle) * bullet_speed
         bullet = Bullet(bx, by, vx, vy, channel=self.selected_channel, is_enemy=False)
         return bullet, just_overheated
 
@@ -1622,13 +1762,23 @@ class Player:
             surface.blit(t_surf, (nx - r - 1, ny - r - 1))
 
         # Estela de 3 siluetas translúcidas del dash prismático
+        assets = get_sprite_assets() if USE_PIXEL_ART_CHARACTERS else None
+        use_pixel_player = bool(assets is not None and assets.has_player)
         for ghost in self.dash_ghosts:
             gx = float(ghost["x"]) - cam_x
             gy = float(ghost["y"]) - cam_y
+            ratio = float(ghost["life"]) / max(0.01, float(ghost["max_life"]))
+            alpha = int(155 * ratio)
+            if use_pixel_player and assets is not None:
+                g_dir = str(ghost.get("dir", self.facing_dir))
+                g_ch = str(ghost.get("channel", "r"))
+                g_spr = assets.player_dash_ghosts.get(g_dir, {}).get(g_ch)
+                if g_spr is not None:
+                    g_spr.set_alpha(alpha)
+                    surface.blit(g_spr, (int(gx) - g_spr.get_width() // 2, int(gy) - g_spr.get_height() // 2 - 4))
+                    continue
             g_angle = float(ghost["angle"])
             g_col = ghost["color"]
-            ratio = float(ghost["life"]) / max(0.01, float(ghost["max_life"]))
-            alpha = int(150 * ratio)
             g_size = 56
             g_surf = pygame.Surface((g_size, g_size), pygame.SRCALPHA)
             half = g_size // 2
@@ -1654,9 +1804,13 @@ class Player:
             rainbow_col
             if rainbow_col is not None
             else (
-                COLOR_DANGER
-                if (self.is_overheated and int(elapsed_time * 14) % 2 == 0)
-                else self.selected_color
+                (84, 248, 255)
+                if self.is_overcharged
+                else (
+                    COLOR_DANGER
+                    if (self.is_overheated and int(elapsed_time * 14) % 2 == 0)
+                    else self.selected_color
+                )
             )
         )
         breathe = 1.0 + 0.04 * math.sin(elapsed_time * 4.5)
@@ -1678,32 +1832,47 @@ class Player:
         pygame.draw.polygon(beam_surf, (*color, 44), beam_pts)
         surface.blit(beam_surf, (int(ox) - beam_r, int(oy) - beam_r))
 
-        cloak_pts = _rotate_points(
-            [(13, 0), (4, -14), (-11, -13), (-16, 0), (-11, 13), (4, 14)],
-            self.aim_angle,
-            ox,
-            oy,
-        )
-        body_fill = (
-            tuple(max(30, int(c * 0.45)) for c in rainbow_col)
-            if rainbow_col is not None
-            else (26, 29, 44)
-        )
-        body_rim = (
-            rainbow_col
-            if rainbow_col is not None
-            else (COLOR_PURE_WHITE if self.is_dashing else (215, 224, 245))
-        )
-        pygame.draw.polygon(surface, body_fill, cloak_pts)
-        pygame.draw.polygon(surface, body_rim, cloak_pts, 2)
+        if use_pixel_player and assets is not None:
+            anim_key = "walk" if self._is_moving else "idle"
+            frames = assets.player_anims[anim_key].get(self.facing_dir, assets.player_anims[anim_key]["down"])
+            frame = frames[int(self.anim_time) % len(frames)]
+            fw, fh = frame.get_size()
+            # Sombra suave a los pies
+            pygame.draw.ellipse(surface, (8, 12, 16), (int(ox) - 13, int(oy) + 12, 26, 9))
+            surface.blit(frame, (int(ox) - fw // 2, int(oy) - fh // 2 - 4))
+            # Prisma luminoso flotante apuntando siempre hacia el cursor
+            crystal_pts = _rotate_points([(27, 0), (17, -6), (12, 0), (17, 6)], self.aim_angle, ox, oy)
+            pygame.draw.polygon(surface, color, crystal_pts)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, crystal_pts, 1)
+            prism_tip = _rotate_points([(19, 0)], self.aim_angle, ox, oy)[0]
+            pygame.draw.circle(surface, COLOR_PURE_WHITE, prism_tip, 2)
+        else:
+            cloak_pts = _rotate_points(
+                [(13, 0), (4, -14), (-11, -13), (-16, 0), (-11, 13), (4, 14)],
+                self.aim_angle,
+                ox,
+                oy,
+            )
+            body_fill = (
+                tuple(max(30, int(c * 0.45)) for c in rainbow_col)
+                if rainbow_col is not None
+                else (26, 29, 44)
+            )
+            body_rim = (
+                rainbow_col
+                if rainbow_col is not None
+                else (COLOR_PURE_WHITE if self.is_dashing else (215, 224, 245))
+            )
+            pygame.draw.polygon(surface, body_fill, cloak_pts)
+            pygame.draw.polygon(surface, body_rim, cloak_pts, 2)
 
-        crystal_pts = _rotate_points([(24, 0), (14, -6), (9, 0), (14, 6)], self.aim_angle, ox, oy)
-        pygame.draw.polygon(surface, color, crystal_pts)
-        pygame.draw.polygon(surface, COLOR_PURE_WHITE, crystal_pts, 1)
+            crystal_pts = _rotate_points([(24, 0), (14, -6), (9, 0), (14, 6)], self.aim_angle, ox, oy)
+            pygame.draw.polygon(surface, color, crystal_pts)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, crystal_pts, 1)
 
-        core_pts = _rotate_points([(7, 0), (-4, -6), (-8, 0), (-4, 6)], self.aim_angle, ox, oy)
-        pygame.draw.polygon(surface, color, core_pts)
-        pygame.draw.circle(surface, COLOR_PURE_WHITE, (int(ox), int(oy)), 3)
+            core_pts = _rotate_points([(7, 0), (-4, -6), (-8, 0), (-4, 6)], self.aim_angle, ox, oy)
+            pygame.draw.polygon(surface, color, core_pts)
+            pygame.draw.circle(surface, COLOR_PURE_WHITE, (int(ox), int(oy)), 3)
 
     def draw_status_overlay(
         self,
@@ -1734,6 +1903,15 @@ class Player:
                 col = hsv_color((elapsed_time * 1.6 + i / float(segs)) % 1.0, 0.92, 1.0)
                 pygame.draw.arc(surface, col, arc_rect, a0, a1, 3)
 
+            # Motas prismáticas orbitando alrededor del jugador
+            for k in range(3):
+                ang = elapsed_time * 5.2 + k * (math.tau / 3.0)
+                mx = int(ix + math.cos(ang) * (arc_r + 4))
+                my = int(iy + math.sin(ang) * (arc_r + 4))
+                mcol = hsv_color((elapsed_time * 1.4 + k / 3.0) % 1.0, 0.92, 1.0)
+                pygame.draw.circle(surface, mcol, (mx, my), 3)
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, (mx, my), 1)
+
             if self.is_rainbow_invulnerable:
                 pulse = 0.5 + 0.5 * math.sin(elapsed_time * 14.0)
                 sh_r = self.radius + 18 + int(2.5 * pulse)
@@ -1744,6 +1922,41 @@ class Player:
                 pygame.draw.circle(shield_surf, (255, 255, 255, 235), (sc, sc), sh_r - 3, 1)
                 surface.blit(shield_surf, (ix - sc, iy - sc))
 
+        # Anillo eléctrico Cian/Blanco y chispas de Sobrecarga Prismática
+        if self.is_overcharged:
+            oc_r = self.radius + (22 if self.is_rainbow else 14)
+            oc_rect = pygame.Rect(ix - oc_r, iy - oc_r, oc_r * 2, oc_r * 2)
+            oc_col = (100, 248, 255) if int(elapsed_time * 16) % 2 == 0 else COLOR_PURE_WHITE
+            start_a = math.pi * 0.5
+            end_a = start_a + math.tau * self.overcharge_ratio
+            pygame.draw.arc(surface, oc_col, oc_rect, start_a, end_a, 2)
+            # Chispas eléctricas zigzagueantes alrededor del prisma
+            tick = int(elapsed_time * 18.0)
+            for k in range(4):
+                a0 = elapsed_time * 4.5 + k * (math.tau / 4.0) + (tick % 3) * 0.25
+                a1 = a0 + 0.48
+                am = (a0 + a1) * 0.5
+                r_mid = oc_r + (5 if ((tick + k) % 2 == 0) else -4)
+                p0 = (int(ix + math.cos(a0) * oc_r), int(iy + math.sin(a0) * oc_r))
+                pm = (int(ix + math.cos(am) * r_mid), int(iy + math.sin(am) * r_mid))
+                p1 = (int(ix + math.cos(a1) * oc_r), int(iy + math.sin(a1) * oc_r))
+                pygame.draw.lines(surface, (62, 242, 255), False, [p0, pm, p1], 2)
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, pm, 2)
+
+        # Halo radiante dorado/blanco al disparar Pulso Blanco
+        if self.white_pulse_aura_timer > 0.0:
+            wp_ratio = max(0.0, min(1.0, self.white_pulse_aura_timer / 0.65))
+            wp_r = int(self.radius + 14 + (1.0 - wp_ratio) * 34)
+            wp_surf = pygame.Surface((wp_r * 2 + 12, wp_r * 2 + 12), pygame.SRCALPHA)
+            wc = wp_r + 6
+            pygame.draw.circle(wp_surf, (255, 242, 165, int(90 * wp_ratio)), (wc, wc), wp_r, 3)
+            for i in range(8):
+                ang = elapsed_time * 3.0 + i * (math.tau / 8.0)
+                p_in = (int(wc + math.cos(ang) * (wp_r * 0.45)), int(wc + math.sin(ang) * (wp_r * 0.45)))
+                p_out = (int(wc + math.cos(ang) * wp_r), int(wc + math.sin(ang) * wp_r))
+                pygame.draw.line(wp_surf, (255, 252, 225, int(215 * wp_ratio)), p_in, p_out, 2)
+            surface.blit(wp_surf, (ix - wc, iy - wc))
+
         # Barra de energía del prisma
         bar_w, bar_h = 40, 5
         bx = ix - bar_w // 2
@@ -1752,7 +1965,10 @@ class Player:
         pygame.draw.rect(surface, (12, 14, 22), bg_rect, border_radius=3)
 
         fill_w = int(bar_w * self.energy_ratio)
-        if self.is_overheated:
+        if self.is_overcharged:
+            fill_col = (80, 248, 255) if int(elapsed_time * 12) % 2 == 0 else COLOR_PURE_WHITE
+            border_col = (120, 248, 255)
+        elif self.is_overheated:
             fill_col = COLOR_DANGER if int(elapsed_time * 14) % 2 == 0 else COLOR_WARNING
             border_col = COLOR_DANGER
         elif self.energy_ratio <= 0.28:
@@ -1816,6 +2032,7 @@ class Enemy:
         self.wobble_freq = random.uniform(2.6, 4.2)
         self.age = 0.0
         self.facing_angle = 0.0
+        self.look_angle = 0.0
         self.hit_pulse = 0.0
         if behavior == "viral":
             self.zigzag_freq = random.uniform(5.8, 7.2)
@@ -2035,6 +2252,11 @@ class Enemy:
         trees: list[Tree] | None = None,
     ) -> tuple[bool, Bullet | None]:
         self.age += dt
+        # Mirada direccional activa hacia el jugador (incluso al esquivar o frenar)
+        ldx = player.x - self.x
+        ldy = player.y - self.y
+        if abs(ldx) > 0.001 or abs(ldy) > 0.001:
+            self.look_angle = math.atan2(ldy, ldx)
         if self.spawn_invuln_timer > 0.0:
             self.spawn_invuln_timer = max(0.0, self.spawn_invuln_timer - dt)
         if self.hit_pulse > 0.0:
@@ -2352,8 +2574,8 @@ class Enemy:
             surface.blit(d_surf, (int(sx) - d_r - 2, int(sy) - d_r - 2))
 
         if is_lit:
-            glow_r = int(r * (1.75 if self.purifying else 1.4))
-            glow_alpha = 185 if self.purifying else 60 + 25 * self.rgb.active_count()
+            glow_r = int(r * (1.75 if self.purifying else 1.45))
+            glow_alpha = 185 if self.purifying else 68 + 26 * self.rgb.active_count()
             glow = pygame.Surface((glow_r * 2 + 2, glow_r * 2 + 2), pygame.SRCALPHA)
             pygame.draw.circle(glow, (*color, glow_alpha), (glow_r + 1, glow_r + 1), glow_r)
             surface.blit(glow, (int(sx) - glow_r - 1, int(sy) - glow_r - 1))
@@ -2365,6 +2587,52 @@ class Enemy:
             pygame.draw.circle(glow, (255, 212, 72, int(85 + 45 * pulse)), (glow_r + 2, glow_r + 2), glow_r)
             pygame.draw.circle(glow, (*irid, int(130 + 60 * pulse)), (glow_r + 2, glow_r + 2), int(glow_r * 0.72), 2)
             surface.blit(glow, (int(sx) - glow_r - 2, int(sy) - glow_r - 2))
+
+        # Sprite pixel art slime.png pre-cacheado con lectura RGB estricta (chase, zigzag, mini_echo)
+        if USE_PIXEL_ART_CHARACTERS and self.behavior in ("chase", "zigzag", "mini_echo"):
+            assets = get_sprite_assets()
+            if assets.has_slime:
+                if self.dark_flash_timer > 0.12:
+                    state_key: object = "dark_flash"
+                elif self.purifying:
+                    state_key = (True, True, True)
+                else:
+                    state_key = (
+                        self.rgb.is_active("r"),
+                        self.rgb.is_active("g"),
+                        self.rgb.is_active("b"),
+                    )
+                slime_scale = max(1, PIXEL_SCALE - 1) if self.behavior == "mini_echo" else PIXEL_SCALE
+                anim_fps = 11.0 if self.behavior in ("zigzag", "mini_echo") else 8.5
+                frame_idx = 0 if self.freeze_timer > 0.0 else int(self.age * anim_fps + self.phase_offset * 2.0)
+                direction = _angle_to_cardinal(self.look_angle)
+                spr = assets.get_slime_frame(slime_scale, state_key, direction, frame_idx)
+                if spr is not None:
+                    sw_s, sh_s = spr.get_size()
+                    # Halo/contorno sutil del color RGB activo para máxima legibilidad
+                    if is_lit or self.dark_flash_timer > 0.0:
+                        ring_col = COLOR_DANGER if self.dark_flash_timer > 0.0 else color
+                        pygame.draw.circle(surface, ring_col, (int(sx), int(sy)), int(r + 2), 2)
+                    surface.blit(spr, (int(sx) - sw_s // 2, int(sy) - sh_s // 2 - 2))
+
+                    if self.behavior == "mini_echo" and self.spawn_invuln_timer > 0.0 and not self.purifying:
+                        pygame.draw.circle(surface, COLOR_PURE_WHITE, (int(sx), int(sy)), int(r + 4), 1)
+
+                    if self.freeze_timer > 0.0 and not self.purifying:
+                        ice_r = r + 5
+                        hex_pts = [
+                            (
+                                int(sx + math.cos(i * (math.tau / 6.0)) * ice_r),
+                                int(sy + math.sin(i * (math.tau / 6.0)) * ice_r),
+                            )
+                            for i in range(6)
+                        ]
+                        pygame.draw.polygon(surface, (110, 250, 255), hex_pts, 2)
+                        pygame.draw.circle(surface, (200, 255, 255), (int(sx), int(sy)), int(ice_r + 2), 1)
+
+                    if not self.purifying and is_lit:
+                        self.rgb.draw_indicators(surface, sx, sy, self.radius, elapsed_time, thickness=3)
+                    return
 
         wobble = 0.0 if self.freeze_timer > 0.0 else math.sin(self.age * 6.5 + self.phase_offset) * 2.4
 
@@ -2504,10 +2772,6 @@ class Enemy:
 
         if not self.purifying:
             if is_lit:
-                eye_l = _rotate_points([(r * 0.34, -r * 0.28)], self.facing_angle, sx, sy)[0]
-                eye_r = _rotate_points([(r * 0.34, r * 0.28)], self.facing_angle, sx, sy)[0]
-                pygame.draw.circle(surface, (20, 22, 32), eye_l, 3)
-                pygame.draw.circle(surface, (20, 22, 32), eye_r, 3)
                 self.rgb.draw_indicators(surface, sx, sy, self.radius, elapsed_time, thickness=3)
 
             if self.telegraph_timer > 0.0:
@@ -2534,23 +2798,50 @@ class Enemy:
             pygame.draw.circle(surface, (235, 95, 255), mouth, 5)
             pygame.draw.circle(surface, COLOR_PURE_WHITE, mouth, 2)
 
-        if self.rgb.active_count() > 0:
-            return
-        eye_l = _rotate_points([(r * 0.34, -r * 0.28)], self.facing_angle, sx, sy)[0]
-        eye_r = _rotate_points([(r * 0.34, r * 0.28)], self.facing_angle, sx, sy)[0]
+        # Ojos direccionales rotados hacia la posición actual del jugador
+        ang = self.look_angle
+        cos_a = math.cos(ang)
+        sin_a = math.sin(ang)
+        eye_l = _rotate_points([(r * 0.36, -r * 0.28)], ang, sx, sy)[0]
+        eye_r = _rotate_points([(r * 0.36, r * 0.28)], ang, sx, sy)[0]
+
         if self.behavior == "voice":
-            glow_col = (235, 115, 255)
+            glow_col = (238, 118, 255)
         elif self.behavior == "carrier":
             glow_col = (255, 232, 95)
         elif self.behavior == "viral":
             glow_col = (108, 250, 212)
+        elif self.behavior == "mini_echo":
+            glow_col = (180, 248, 255)
         elif self.behavior == "zigzag":
             glow_col = (255, 195, 115)
         else:
-            glow_col = (210, 230, 255)
-        for ex, ey in (eye_l, eye_r):
-            pygame.draw.circle(surface, glow_col, (ex, ey), 3)
-            pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex, ey), 1)
+            glow_col = (205, 230, 255)
+
+        unlit = self.rgb.active_count() == 0
+        # En slimes pixel art ya iluminados, su propia cara pixel art es totalmente legible;
+        # en penumbra (sin color) mantenemos el brillo direccional de ojos acechando al jugador.
+        if not unlit and USE_PIXEL_ART_CHARACTERS and self.behavior in ("chase", "zigzag", "mini_echo"):
+            return
+        pupil_dx = int(round(cos_a * 1.4))
+        pupil_dy = int(round(sin_a * 1.4))
+        eye_rad = 3 if r >= 16 else 2
+
+        if unlit:
+            # En la penumbra sin color, los ojos brillan intensamente acechando al jugador
+            pulse = 0.72 + 0.28 * math.sin(elapsed_time * 7.5 + self.phase_offset)
+            halo_r = eye_rad + 4
+            halo = pygame.Surface((halo_r * 2 + 2, halo_r * 2 + 2), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*glow_col, int(92 * pulse)), (halo_r + 1, halo_r + 1), halo_r)
+            for ex, ey in (eye_l, eye_r):
+                surface.blit(halo, (ex - halo_r - 1, ey - halo_r - 1))
+                pygame.draw.circle(surface, glow_col, (ex, ey), eye_rad)
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex + pupil_dx, ey + pupil_dy), max(1, eye_rad - 1))
+        else:
+            # Cuando están teñidos de RGB, mantienen pupilas direccionales oscuras nítidas
+            for ex, ey in (eye_l, eye_r):
+                pygame.draw.circle(surface, (16, 18, 28), (ex, ey), eye_rad + 1)
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex + pupil_dx, ey + pupil_dy), 1)
 
 
 class JumperEnemy(Enemy):
@@ -2684,6 +2975,10 @@ class JumperEnemy(Enemy):
         self.just_leaped = False
         self.just_landed = False
         self.just_started_prep = False
+        ldx = player.x - self.x
+        ldy = player.y - self.y
+        if abs(ldx) > 0.001 or abs(ldy) > 0.001:
+            self.look_angle = math.atan2(ldy, ldx)
 
         if self.armor_crack_flash > 0.0:
             self.armor_crack_flash = max(0.0, self.armor_crack_flash - dt)
@@ -2980,13 +3275,24 @@ class JumperEnemy(Enemy):
         if sx < -r - 30 or sx > sw + r + 30 or sy < -r - 30 or sy > sh + r + 30:
             return
 
-        # Ojos intensos estilo Hell Knight
-        eye_l = _rotate_points([(r * 0.42, -r * 0.30)], self.facing_angle, sx, sy)[0]
-        eye_r = _rotate_points([(r * 0.42, r * 0.30)], self.facing_angle, sx, sy)[0]
+        # Ojos intensos direccionales estilo Hell Knight mirando activamente al jugador
+        ang = self.look_angle
+        cos_a = math.cos(ang)
+        sin_a = math.sin(ang)
+        eye_l = _rotate_points([(r * 0.42, -r * 0.30)], ang, sx, sy)[0]
+        eye_r = _rotate_points([(r * 0.42, r * 0.30)], ang, sx, sy)[0]
         eye_col = COLOR_WARNING if self.leap_state in ("prep", "air") else (255, 86, 98)
+        px_off = int(round(cos_a * 1.6))
+        py_off = int(round(sin_a * 1.6))
+        if self.rgb.active_count() == 0 or self.leap_state in ("prep", "air"):
+            halo = pygame.Surface((18, 18), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*eye_col, 108), (9, 9), 8)
+            for ex, ey in (eye_l, eye_r):
+                surface.blit(halo, (ex - 9, ey - 9))
         for ex, ey in (eye_l, eye_r):
+            pygame.draw.circle(surface, (28, 10, 16), (ex, ey), 5)
             pygame.draw.circle(surface, eye_col, (ex, ey), 4)
-            pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex, ey), 2)
+            pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex + px_off, ey + py_off), 2)
 
         # Barra de resistencia de 2 segmentos sobre su cabeza
         seg_w = 18
@@ -3196,6 +3502,7 @@ class Boss:
 
         self.enraged = False
         self.reorganize_timer = 0.0
+        self.illusion_stage = 0  # 0: ninguna, 1: 1ra fase Los 3 Tigres (~66%), 2: 2da fase (~33%)
         self.illusion_triggered = False
         self.in_illusion_phase = False
         self.illusion_tigers: list[IllusionTiger] = []
@@ -3204,11 +3511,36 @@ class Boss:
         self.orbit_base_angle = 0.0
         self.orbit_cx = x
         self.orbit_cy = y
-        self.illusion_shoot_timer = 1.15
+        self.illusion_shoot_timer = ILLUSION_SHOOT_INTERVAL_PHASE1
         self.illusion_shooter_idx = 0
         self.illusion_swap_timer = ILLUSION_SWAP_INTERVAL
 
-        # Nuevos ataques tácticos en Ronda 2: Púas en área y Barreras de sombras
+        # Furia Intangible (~2.5 s) tras perder 1 PV o cada 9.5 s en fase normal
+        self.intangible_timer = 0.0
+        self.intangible_cooldown_timer = BOSS_INTANGIBLE_INTERVAL
+        self.intangible_dash_state = "idle"  # "idle" | "telegraph" | "dash" | "recover"
+        self.intangible_dash_timer = 0.0
+        self.intangible_dashes_left = 0
+        self.intangible_dash_dir = (1.0, 0.0)
+        self.intangible_dash_target = (x, y)
+        self.intangible_afterimages: list[dict[str, object]] = []
+        self._intangible_afterimage_timer = 0.0
+        self._pending_intangible_hazards = False
+        self.claw_slashes: list[dict[str, object]] = []
+        self._dash_claw_timer = 0.0
+        self.just_entered_intangible = False
+        self.just_materialized = False
+        self.just_started_dash_telegraph = False
+        self.just_launched_dash = False
+
+        # Secuencia dramática de derrota (1.8 s)
+        self.dying = False
+        self.death_timer = 0.0
+        self.death_origin = (x, y)
+        self.death_flash_color: tuple[int, int, int] | None = None
+        self.death_flash_timer = 0.0
+
+        # Ataques tácticos en Ronda 2: Púas en área y Barreras de sombras
         self.spike_attack_timer = 3.2
         self.wall_attack_timer = 5.4
 
@@ -3232,6 +3564,10 @@ class Boss:
         return self.reorganize_timer > 0.0
 
     @property
+    def is_intangible(self) -> bool:
+        return self.intangible_timer > 0.0 and not self.in_illusion_phase and not self.dying
+
+    @property
     def missing_hp(self) -> int:
         return self.max_hp - self.hp
 
@@ -3240,39 +3576,107 @@ class Boss:
         base = BOSS_BASE_SPEED + self.missing_hp * BOSS_SPEED_PER_MISSING_HP
         if self.enraged:
             base += BOSS_ENRAGED_SPEED_BONUS
-        if self.rgb.is_active("g") and not self.in_illusion_phase:
+        if self.rgb.is_active("g") and not self.in_illusion_phase and not self.is_intangible:
             base *= GREEN_SLOW_FACTOR
         return base
 
     @property
     def shoot_cooldown(self) -> float:
-        cd = max(BOSS_MIN_SHOOT_COOLDOWN, BOSS_BASE_SHOOT_COOLDOWN - self.missing_hp * 0.15)
+        cd = max(BOSS_MIN_SHOOT_COOLDOWN, BOSS_BASE_SHOOT_COOLDOWN - self.missing_hp * 0.10)
         if self.enraged:
-            cd = max(0.68, cd * 0.82)
+            cd = max(0.68, cd * 0.84)
         return cd
 
     def apply_knockback(self, dir_x: float, dir_y: float) -> None:
-        if self.in_illusion_phase or not self.alive:
+        if self.in_illusion_phase or self.is_intangible or self.dying or not self.alive:
             return
         self.kb_vx = dir_x * BOSS_RED_KNOCKBACK_IMPULSE
         self.kb_vy = dir_y * BOSS_RED_KNOCKBACK_IMPULSE
 
-    def _enter_illusion_phase(self) -> None:
+    def start_death_sequence(self) -> None:
+        """Inicia la secuencia dramática de derrota (1.8 s) manteniendo visible al jefe."""
+        self.alive = False
+        self.dying = True
+        self.death_timer = BOSS_DEATH_DURATION
+        self.death_origin = (self.x, self.y)
+        self.death_flash_color = None
+        self.death_flash_timer = 0.0
+        self.in_illusion_phase = False
+        self.illusion_converging = False
+        self.illusion_tigers.clear()
+        self.intangible_timer = 0.0
+        self.intangible_dash_state = "idle"
+        self.intangible_afterimages.clear()
+        self.rgb.reset()
+
+    def trigger_death_flash(self, color: tuple[int, int, int]) -> None:
+        self.death_flash_color = color
+        self.death_flash_timer = 0.24
+
+    def update_death(self, dt: float) -> None:
+        if not self.dying:
+            return
+        self.age += dt
+        if self.death_flash_timer > 0.0:
+            self.death_flash_timer = max(0.0, self.death_flash_timer - dt)
+        self.death_timer = max(0.0, self.death_timer - dt)
+        prog = 1.0 - (self.death_timer / max(0.01, BOSS_DEATH_DURATION))
+        jitter = 2.0 + 13.0 * (prog ** 1.3)
+        ox, oy = self.death_origin
+        self.x = ox + random.uniform(-jitter, jitter)
+        self.y = oy + random.uniform(-jitter, jitter)
+
+    def _enter_intangible_fury(self, player: Player | None = None) -> None:
+        """Entra en estado oscuro/intangible durante ~2.5 s con púas, barreras y 1-2 embestidas."""
+        self.intangible_timer = BOSS_INTANGIBLE_DURATION
+        self.intangible_cooldown_timer = BOSS_INTANGIBLE_INTERVAL
+        self.rgb.reset()
+        self.sequence_progress = 0
+        self.telegraph_timer = 0.0
+        self.pending_burst = False
+        self.pending_punish_fan = False
+        self.kb_vx = 0.0
+        self.kb_vy = 0.0
+        self.intangible_dashes_left = 1 if self.hp >= 7 else 2
+        self.intangible_dash_state = "telegraph"
+        self.intangible_dash_timer = BOSS_INTANGIBLE_DASH_TELEGRAPH
+        self._intangible_afterimage_timer = 0.0
+        self._pending_intangible_hazards = True
+        if player is not None:
+            dx = player.x - self.x
+            dy = player.y - self.y
+            dist = math.hypot(dx, dy)
+            if dist > 1e-3:
+                self.intangible_dash_dir = (dx / dist, dy / dist)
+                self.facing_angle = math.atan2(dy, dx)
+            self.intangible_dash_target = (player.x, player.y)
+
+    def _enter_illusion_phase(self, stage: int = 1) -> None:
+        self.illusion_stage = max(self.illusion_stage, stage)
         self.in_illusion_phase = True
         self.illusion_triggered = True
         self.illusion_converging = False
         self.converge_timer = 0.0
+        self.intangible_timer = 0.0
+        self.intangible_dash_state = "idle"
+        self.intangible_afterimages.clear()
+        self._pending_intangible_hazards = False
         self.rgb.reset()
         self.sequence_progress = 0
         self.pending_burst = False
         self.pending_punish_fan = False
         self.telegraph_timer = 0.0
         self.orbit_base_angle = random.uniform(0.0, math.tau)
-        self.illusion_shoot_timer = 1.1
+        is_fast = self.illusion_stage >= 2
+        self.illusion_shoot_timer = (
+            ILLUSION_SHOOT_INTERVAL_PHASE2 if is_fast else ILLUSION_SHOOT_INTERVAL_PHASE1
+        )
         self.illusion_shooter_idx = 0
-        self.illusion_swap_timer = ILLUSION_SWAP_INTERVAL
-        self.spike_attack_timer = 4.2
-        self.wall_attack_timer = 6.5
+        self.illusion_swap_timer = (
+            ILLUSION_SWAP_INTERVAL_FAST if is_fast else ILLUSION_SWAP_INTERVAL
+        )
+        self.spike_attack_timer = 3.2 if is_fast else 4.2
+        self.wall_attack_timer = 5.4 if is_fast else 6.5
 
         self.orbit_cx = max(ARENA_LEFT + 320.0, min(ARENA_RIGHT - 320.0, self.x))
         self.orbit_cy = max(ARENA_TOP + 220.0, min(ARENA_BOTTOM - 220.0, self.y))
@@ -3299,8 +3703,10 @@ class Boss:
         return False
 
     def apply_color(self, channel: str, from_chain: bool = False) -> str:
-        if not self.alive or self.in_illusion_phase:
+        if not self.alive or self.dying or self.in_illusion_phase:
             return "none"
+        if self.is_intangible:
+            return "intangible"
         if self.flash_timer > 0.08:
             return "none"
 
@@ -3324,18 +3730,55 @@ class Boss:
             self.flash_timer = BOSS_FLASH_DURATION
             self._roll_new_sequence()
             if self.hp <= 0:
-                self.alive = False
+                self.start_death_sequence()
                 return "damaged"
-            if self.hp <= self.max_hp * 0.5 and not self.illusion_triggered:
-                self._enter_illusion_phase()
+            if self.hp <= BOSS_ILLUSION_PHASE1_HP and self.illusion_stage == 0:
+                self._enter_illusion_phase(stage=1)
                 return "entered_illusion"
-            self.pending_burst = True
+            if self.hp <= BOSS_ILLUSION_PHASE2_HP and self.illusion_stage == 1:
+                self._enter_illusion_phase(stage=2)
+                return "entered_illusion"
+            # Al perder 1 bloque de vida en fase normal entra en Furia Intangible (~2.5 s)
+            self._enter_intangible_fury()
             return "damaged"
 
         return "step"
 
+    def _spawn_claw_slash(
+        self,
+        x: float,
+        y: float,
+        angle: float,
+        scale: float = 1.0,
+        color: tuple[int, int, int] = (235, 92, 255),
+        duration: float = 0.30,
+    ) -> None:
+        """Agrega un corte de triple garra luminosa en la arena al embestir o atacar."""
+        self.claw_slashes.append(
+            {
+                "x": x,
+                "y": y,
+                "angle": angle,
+                "scale": scale,
+                "color": color,
+                "life": duration,
+                "max_life": duration,
+                "flip": random.choice((-1.0, 1.0)),
+            }
+        )
+        if len(self.claw_slashes) > 8:
+            self.claw_slashes.pop(0)
+
     def _create_punish_fan(self, player: Player) -> list[Bullet]:
         aim = math.atan2(player.y - self.y, player.x - self.x)
+        self._spawn_claw_slash(
+            self.x + math.cos(aim) * (self.radius * 0.85),
+            self.y + math.sin(aim) * (self.radius * 0.85),
+            aim,
+            scale=1.15,
+            color=(255, 76, 138),
+            duration=0.34,
+        )
         bullets: list[Bullet] = []
         for delta in (-0.26, 0.0, 0.26):
             ang = aim + delta
@@ -3355,11 +3798,11 @@ class Boss:
         return bullets
 
     def create_burst_attack(self, player: Player) -> list[Bullet]:
-        count = BOSS_BURST_COUNT_BASE + self.missing_hp + (2 if self.enraged else 0)
+        count = BOSS_BURST_COUNT_BASE + min(5, self.missing_hp) + (2 if self.enraged else 0)
         base_angle = math.atan2(player.y - self.y, player.x - self.x)
         offset = math.pi / count
         projectiles: list[Bullet] = []
-        speed = BOSS_BURST_BULLET_SPEED + self.missing_hp * 12.0 + (20.0 if self.enraged else 0.0)
+        speed = BOSS_BURST_BULLET_SPEED + min(6, self.missing_hp) * 9.0 + (18.0 if self.enraged else 0.0)
         for i in range(count):
             ang = base_angle + offset + (math.tau * i) / count
             sx = self.x + math.cos(ang) * (self.radius * 0.9)
@@ -3379,13 +3822,23 @@ class Boss:
 
     def _create_aimed_attack(self, player: Player) -> list[Bullet]:
         aim = math.atan2(player.y - self.y, player.x - self.x)
-        speed = BOSS_BULLET_SPEED + self.missing_hp * 18.0 + (24.0 if self.enraged else 0.0)
+        self._spawn_claw_slash(
+            self.x + math.cos(aim) * (self.radius * 0.9),
+            self.y + math.sin(aim) * (self.radius * 0.9),
+            aim,
+            scale=1.05 if self.enraged else 0.92,
+            color=(255, 88, 175) if self.enraged else (218, 95, 255),
+            duration=0.28,
+        )
+        speed = BOSS_BULLET_SPEED + min(6, self.missing_hp) * 11.0 + (22.0 if self.enraged else 0.0)
         if self.enraged:
             spread = [-0.30, -0.10, 0.10, 0.30]
-        elif self.hp <= 3:
+        elif self.hp <= 4:
             spread = [-0.24, 0.0, 0.24]
+        elif self.hp <= 6:
+            spread = [-0.12, 0.12]
         else:
-            spread = [-0.11, 0.11] if self.hp == 4 else [0.0]
+            spread = [0.0]
 
         bullets: list[Bullet] = []
         for delta in spread:
@@ -3405,9 +3858,11 @@ class Boss:
             )
         return bullets
 
-    def _create_spike_zones(self, player: Player) -> list[ShadowSpikeZone]:
+    def _create_spike_zones(self, player: Player, aggressive: bool = False) -> list[ShadowSpikeZone]:
         """Ataque A: Invoca 3 a 5 zonas circulares de púas rodeando la ruta del jugador."""
-        count = random.randint(BOSS_SPIKE_COUNT_MIN, BOSS_SPIKE_COUNT_MAX)
+        lo = BOSS_SPIKE_COUNT_MIN + (1 if aggressive else 0)
+        hi = BOSS_SPIKE_COUNT_MAX + (1 if (aggressive and self.enraged) else 0)
+        count = random.randint(lo, hi)
         zones: list[ShadowSpikeZone] = [ShadowSpikeZone(player.x, player.y)]
 
         move_spd = math.hypot(player.vx, player.vy)
@@ -3417,10 +3872,10 @@ class Boss:
             base_ang = math.atan2(player.y - self.y, player.x - self.x)
 
         remaining = count - 1
-        spread_offsets = [0.0, 1.05, -1.05, 2.2, -2.2]
+        spread_offsets = [0.0, 1.05, -1.05, 2.2, -2.2, math.pi]
         for i in range(remaining):
             ang = base_ang + spread_offsets[i % len(spread_offsets)] + random.uniform(-0.22, 0.22)
-            dist = random.uniform(118.0, 168.0)
+            dist = random.uniform(112.0, 168.0)
             zx = player.x + math.cos(ang) * dist
             zy = player.y + math.sin(ang) * dist
             zones.append(ShadowSpikeZone(zx, zy))
@@ -3430,9 +3885,10 @@ class Boss:
         self,
         player: Player,
         pillars: list[PrismPillar] | None = None,
+        aggressive: bool = False,
     ) -> list[ShadowBarrier]:
         """Ataque B: Crea 1 o 2 muros temporales para cortar rutas de kiting o entre espejos."""
-        count = 2 if (self.enraged or self.hp <= 2) else 1
+        count = 2 if (aggressive or self.enraged or self.hp <= 3) else 1
         barriers: list[ShadowBarrier] = []
 
         move_spd = math.hypot(player.vx, player.vy)
@@ -3475,6 +3931,11 @@ class Boss:
         pillars: list[PrismPillar] | None = None,
         trees: list[Tree] | None = None,
     ) -> tuple[list[Bullet], list[ShadowSpikeZone], list[ShadowBarrier], bool, bool]:
+        self.just_entered_intangible = False
+        self.just_materialized = False
+        self.just_started_dash_telegraph = False
+        self.just_launched_dash = False
+
         if not self.alive:
             return [], [], [], False, False
 
@@ -3485,6 +3946,16 @@ class Boss:
             self.wrong_flash_timer = max(0.0, self.wrong_flash_timer - dt)
         if self.hit_pulse > 0.0:
             self.hit_pulse = max(0.0, self.hit_pulse - dt)
+
+        # Desvanecer siluetas fantasmales de embestidas y cortes de garra
+        for ghost in self.intangible_afterimages:
+            ghost["life"] = max(0.0, float(ghost["life"]) - dt)
+        self.intangible_afterimages = [
+            g for g in self.intangible_afterimages if float(g["life"]) > 0.0
+        ]
+        for slash in self.claw_slashes:
+            slash["life"] = max(0.0, float(slash["life"]) - dt)
+        self.claw_slashes = [s for s in self.claw_slashes if float(s["life"]) > 0.0]
 
         if self.in_illusion_phase:
             return self._update_illusion_phase(dt, player, pillars, trees)
@@ -3517,12 +3988,24 @@ class Boss:
             self.y = max(ARENA_TOP + margin, min(ARENA_BOTTOM - margin, self.y))
             return [], [], [], False, False
 
+        # Ventana de "Furia Intangible" (~2.5 s)
+        if self.intangible_timer > 0.0:
+            return self._update_intangible_fury(dt, player, pillars, trees)
+
         self.rgb.update(dt)
         for i in range(self.sequence_progress):
             if not self.rgb.is_active(self.required_sequence[i]):
                 self.sequence_progress = 0
                 self.rgb.reset()
                 break
+
+        # Temporizador periódico de Furia Intangible (cada 9-10 s en fase normal)
+        self.intangible_cooldown_timer -= dt
+        if self.intangible_cooldown_timer <= 0.0:
+            self._enter_intangible_fury(player)
+            self.just_entered_intangible = True
+            self.just_started_dash_telegraph = True
+            return self._update_intangible_fury(dt, player, pillars, trees)
 
         spawned_bullets: list[Bullet] = []
         spawned_spikes: list[ShadowSpikeZone] = []
@@ -3633,6 +4116,155 @@ class Boss:
 
         return spawned_bullets, spawned_spikes, spawned_barriers, False, False
 
+    def _update_intangible_fury(
+        self,
+        dt: float,
+        player: Player,
+        pillars: list[PrismPillar] | None,
+        trees: list[Tree] | None = None,
+    ) -> tuple[list[Bullet], list[ShadowSpikeZone], list[ShadowBarrier], bool, bool]:
+        """Ventana de ~2.5 s de Furia Intangible: invoca púas+barreras y ejecuta 1-2 embestidas telegrafiadas."""
+        spawned_spikes: list[ShadowSpikeZone] = []
+        spawned_barriers: list[ShadowBarrier] = []
+
+        if self._pending_intangible_hazards:
+            self._pending_intangible_hazards = False
+            spawned_spikes.extend(self._create_spike_zones(player, aggressive=True))
+            spawned_barriers.extend(self._create_shadow_barriers(player, pillars, aggressive=True))
+            self.just_started_dash_telegraph = True
+
+        self.intangible_timer = max(0.0, self.intangible_timer - dt)
+
+        # Máquina de estados de las embestidas rápidas telegrafiadas
+        if self.intangible_dash_state == "telegraph":
+            self.intangible_dash_timer -= dt
+            # Apunta hacia el jugador al inicio del telegrafiado y fija la trayectoria al final
+            if self.intangible_dash_timer > BOSS_INTANGIBLE_DASH_TELEGRAPH * 0.25:
+                dx = player.x - self.x
+                dy = player.y - self.y
+                dist = math.hypot(dx, dy)
+                if dist > 1e-3:
+                    self.intangible_dash_dir = (dx / dist, dy / dist)
+                    self.facing_angle = math.atan2(dy, dx)
+                dash_dist = BOSS_INTANGIBLE_DASH_SPEED * BOSS_INTANGIBLE_DASH_DURATION
+                tx = max(ARENA_LEFT + self.radius + 12, min(ARENA_RIGHT - self.radius - 12, self.x + self.intangible_dash_dir[0] * dash_dist))
+                ty = max(ARENA_TOP + self.radius + 12, min(ARENA_BOTTOM - self.radius - 12, self.y + self.intangible_dash_dir[1] * dash_dist))
+                self.intangible_dash_target = (tx, ty)
+
+            if self.intangible_dash_timer <= 0.0:
+                self.intangible_dash_state = "dash"
+                self.intangible_dash_timer = BOSS_INTANGIBLE_DASH_DURATION
+                self.intangible_dashes_left = max(0, self.intangible_dashes_left - 1)
+                self._intangible_afterimage_timer = 0.0
+                self._dash_claw_timer = 0.0
+                self.just_launched_dash = True
+                dash_ang = math.atan2(self.intangible_dash_dir[1], self.intangible_dash_dir[0])
+                self._spawn_claw_slash(
+                    self.x + self.intangible_dash_dir[0] * (self.radius * 0.9),
+                    self.y + self.intangible_dash_dir[1] * (self.radius * 0.9),
+                    dash_ang,
+                    scale=1.35,
+                    color=(245, 92, 255),
+                    duration=0.36,
+                )
+
+        elif self.intangible_dash_state == "dash":
+            self.intangible_dash_timer -= dt
+            spd = BOSS_INTANGIBLE_DASH_SPEED * (1.10 if self.enraged else 1.0)
+            self.x += self.intangible_dash_dir[0] * spd * dt
+            self.y += self.intangible_dash_dir[1] * spd * dt
+
+            self._dash_claw_timer += dt
+            if self._dash_claw_timer >= 0.14:
+                self._dash_claw_timer = 0.0
+                dash_ang = math.atan2(self.intangible_dash_dir[1], self.intangible_dash_dir[0])
+                self._spawn_claw_slash(
+                    self.x + self.intangible_dash_dir[0] * (self.radius * 0.55),
+                    self.y + self.intangible_dash_dir[1] * (self.radius * 0.55),
+                    dash_ang,
+                    scale=1.22,
+                    color=(255, 112, 228),
+                    duration=0.32,
+                )
+
+            self._intangible_afterimage_timer += dt
+            if self._intangible_afterimage_timer >= 0.045:
+                self._intangible_afterimage_timer = 0.0
+                self.intangible_afterimages.append(
+                    {
+                        "x": self.x,
+                        "y": self.y,
+                        "angle": self.facing_angle,
+                        "life": 0.28,
+                        "max_life": 0.28,
+                    }
+                )
+                if len(self.intangible_afterimages) > 7:
+                    self.intangible_afterimages.pop(0)
+
+            if self.intangible_dash_timer <= 0.0:
+                self.intangible_dash_state = "recover"
+                self.intangible_dash_timer = 0.28
+
+        elif self.intangible_dash_state == "recover":
+            self.intangible_dash_timer -= dt
+            dx = player.x - self.x
+            dy = player.y - self.y
+            if abs(dx) > 1e-3 or abs(dy) > 1e-3:
+                target_ang = math.atan2(dy, dx)
+                diff = (target_ang - self.facing_angle + math.pi) % math.tau - math.pi
+                self.facing_angle += diff * min(1.0, 9.0 * dt)
+            if self.intangible_dash_timer <= 0.0:
+                if self.intangible_dashes_left > 0 and self.intangible_timer > 0.72:
+                    self.intangible_dash_state = "telegraph"
+                    self.intangible_dash_timer = BOSS_INTANGIBLE_DASH_TELEGRAPH
+                    self.just_started_dash_telegraph = True
+                else:
+                    self.intangible_dash_state = "idle"
+        else:
+            # Acecho sombrío mientras termina de materializarse
+            dx = player.x - self.x
+            dy = player.y - self.y
+            dist = math.hypot(dx, dy)
+            if dist > 1e-3:
+                dir_x, dir_y = dx / dist, dy / dist
+                perp_x, perp_y = -dir_y * self.strafe_dir, dir_x * self.strafe_dir
+                spd = self.current_speed * 0.95
+                self.x += (perp_x * 0.85 + dir_x * 0.25) * spd * dt
+                self.y += (perp_y * 0.85 + dir_y * 0.25) * spd * dt
+                target_ang = math.atan2(dy, dx)
+                diff = (target_ang - self.facing_angle + math.pi) % math.tau - math.pi
+                self.facing_angle += diff * min(1.0, 7.5 * dt)
+
+        margin = self.radius + 14
+        self.x = max(ARENA_LEFT + margin, min(ARENA_RIGHT - margin, self.x))
+        self.y = max(ARENA_TOP + margin, min(ARENA_BOTTOM - margin, self.y))
+
+        # Fin de la ventana de Furia Intangible -> materialización y nueva secuencia RGB
+        if self.intangible_timer <= 0.0:
+            self.intangible_dash_state = "idle"
+            self.intangible_dash_timer = 0.0
+            self.intangible_dashes_left = 0
+            if pillars:
+                for pillar in pillars:
+                    pillar.push_out_circle(self)
+            if trees:
+                for tree in trees:
+                    if tree.has_collision:
+                        tree.push_out_circle(self)
+            self.x = max(ARENA_LEFT + margin, min(ARENA_RIGHT - margin, self.x))
+            self.y = max(ARENA_TOP + margin, min(ARENA_BOTTOM - margin, self.y))
+            self.rgb.reset()
+            self._roll_new_sequence()
+            self.flash_timer = 0.22
+            self.intangible_cooldown_timer = BOSS_INTANGIBLE_INTERVAL
+            self.shoot_timer = max(self.shoot_timer, 0.75)
+            self.spike_attack_timer = max(self.spike_attack_timer, 2.8)
+            self.wall_attack_timer = max(self.wall_attack_timer, 4.0)
+            self.just_materialized = True
+
+        return [], spawned_spikes, spawned_barriers, False, False
+
     def _update_illusion_phase(
         self,
         dt: float,
@@ -3695,19 +4327,26 @@ class Boss:
                 self.rgb.reset()
                 self._roll_new_sequence()
                 self.flash_timer = BOSS_FLASH_DURATION * 1.4
-                self.enraged = True
+                if self.illusion_stage >= 2:
+                    self.enraged = True
                 self.telegraph_timer = 0.0
                 self.pending_burst = False
                 self.pending_punish_fan = False
-                self.spike_attack_timer = 2.6
-                self.wall_attack_timer = 3.8
+                self.intangible_cooldown_timer = BOSS_INTANGIBLE_INTERVAL
+                self.spike_attack_timer = 2.6 if self.enraged else 3.2
+                self.wall_attack_timer = 3.8 if self.enraged else 4.8
                 if self.hp <= 0:
-                    self.alive = False
+                    self.start_death_sequence()
                 else:
                     self.reorganize_timer = BOSS_ENRAGE_BREATHER_DURATION
-                    self.shoot_timer = 0.25
+                    self.shoot_timer = 0.35
                 return [], [], [], True, False
             return [], [], [], False, False
+
+        is_fast = self.illusion_stage >= 2
+        swap_interval = ILLUSION_SWAP_INTERVAL_FAST if is_fast else ILLUSION_SWAP_INTERVAL
+        orbit_speed = ILLUSION_ORBIT_SPEED_PHASE2 if is_fast else ILLUSION_ORBIT_SPEED_PHASE1
+        shoot_interval = ILLUSION_SHOOT_INTERVAL_PHASE2 if is_fast else ILLUSION_SHOOT_INTERVAL_PHASE1
 
         swapped = False
         self.illusion_swap_timer -= dt
@@ -3716,7 +4355,7 @@ class Boss:
             tiger.swap_blinking = blinking
 
         if self.illusion_swap_timer <= 0.0 and len(self.illusion_tigers) == 3:
-            self.illusion_swap_timer = ILLUSION_SWAP_INTERVAL
+            self.illusion_swap_timer = swap_interval
             direction = random.choice((1, 2))
             coords = [(t.x, t.y, t.orbit_offset) for t in self.illusion_tigers]
             for i, tiger in enumerate(self.illusion_tigers):
@@ -3727,9 +4366,9 @@ class Boss:
                 tiger.swap_blinking = False
             swapped = True
 
-        self.orbit_base_angle += 0.62 * dt
-        rx = 290.0 + math.sin(self.age * 1.4) * 24.0
-        ry = 195.0 + math.cos(self.age * 1.4) * 18.0
+        self.orbit_base_angle += orbit_speed * dt
+        rx = 290.0 + math.sin(self.age * (1.8 if is_fast else 1.4)) * 24.0
+        ry = 195.0 + math.cos(self.age * (1.8 if is_fast else 1.4)) * 18.0
         spawned_bullets: list[Bullet] = []
 
         for tiger in self.illusion_tigers:
@@ -3737,7 +4376,7 @@ class Boss:
             ang = self.orbit_base_angle + tiger.orbit_offset
             target_x = cx + math.cos(ang) * rx
             target_y = cy + math.sin(ang) * ry
-            follow = min(1.0, dt * 5.2)
+            follow = min(1.0, dt * (6.8 if is_fast else 5.2))
             tiger.x += (target_x - tiger.x) * follow
             tiger.y += (target_y - tiger.y) * follow
             if pillars:
@@ -3760,7 +4399,7 @@ class Boss:
                 tiger.telegraph_timer -= dt
                 if tiger.telegraph_timer <= 0.0:
                     aim = math.atan2(player.y - tiger.y, player.x - tiger.x)
-                    spd = BOSS_BULLET_SPEED + 25.0
+                    spd = BOSS_BULLET_SPEED + (42.0 if is_fast else 25.0)
                     sx = tiger.x + math.cos(aim) * (tiger.radius + 6)
                     sy = tiger.y + math.sin(aim) * (tiger.radius + 6)
                     spawned_bullets.append(
@@ -3778,15 +4417,15 @@ class Boss:
         self.illusion_shoot_timer -= dt
         if self.illusion_shoot_timer <= 0.0 and self.illusion_tigers:
             shooter = self.illusion_tigers[self.illusion_shooter_idx % len(self.illusion_tigers)]
-            shooter.telegraph_timer = 0.30
+            shooter.telegraph_timer = 0.26 if is_fast else 0.30
             self.illusion_shooter_idx = (self.illusion_shooter_idx + 1) % len(self.illusion_tigers)
-            self.illusion_shoot_timer = 1.15
+            self.illusion_shoot_timer = shoot_interval
 
         spawned_spikes: list[ShadowSpikeZone] = []
         self.spike_attack_timer -= dt
         if self.spike_attack_timer <= 0.0:
             spawned_spikes.extend(self._create_spike_zones(player))
-            self.spike_attack_timer = BOSS_SPIKE_COOLDOWN * 1.45
+            self.spike_attack_timer = BOSS_SPIKE_COOLDOWN * (1.20 if is_fast else 1.45)
 
         return spawned_bullets, spawned_spikes, [], False, swapped
 
@@ -3796,7 +4435,7 @@ class Boss:
         elapsed_time: float,
         cam_offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
-        if not self.alive:
+        if not self.alive and not self.dying:
             return
 
         cam_x, cam_y = cam_offset
@@ -3809,6 +4448,84 @@ class Boss:
                 tiger.draw(surface, elapsed_time, converging=self.illusion_converging, cam_offset=cam_offset)
             return
 
+        # Telegrafiado de embestida en el suelo durante Furia Intangible
+        if self.is_intangible and self.intangible_dash_state == "telegraph":
+            p0 = (int(self.x - cam_x), int(self.y - cam_y))
+            p1 = (
+                int(self.intangible_dash_target[0] - cam_x),
+                int(self.intangible_dash_target[1] - cam_y),
+            )
+            pulse = 0.55 + 0.45 * math.sin(elapsed_time * 24.0)
+            warn_col = (255, int(68 + 80 * pulse), 185)
+            # Carril de peligro punteado
+            dx_l = p1[0] - p0[0]
+            dy_l = p1[1] - p0[1]
+            length = math.hypot(dx_l, dy_l)
+            if length > 20.0:
+                ux, uy = dx_l / length, dy_l / length
+                nx, ny = -uy * (self.radius * 0.62), ux * (self.radius * 0.62)
+                lane_pts = [
+                    (int(p0[0] + nx), int(p0[1] + ny)),
+                    (int(p1[0] + nx), int(p1[1] + ny)),
+                    (int(p1[0] - nx), int(p1[1] - ny)),
+                    (int(p0[0] - nx), int(p0[1] - ny)),
+                ]
+                pygame.draw.polygon(surface, (150, 35, 135), lane_pts, 1)
+                pygame.draw.line(surface, warn_col, p0, p1, 3)
+                # Punta de flecha de dirección de embestida
+                tip = p1
+                left_w = (int(tip[0] - ux * 18 - uy * 11), int(tip[1] - uy * 18 + ux * 11))
+                right_w = (int(tip[0] - ux * 18 + uy * 11), int(tip[1] - uy * 18 - ux * 11))
+                pygame.draw.polygon(surface, warn_col, [tip, left_w, right_w])
+
+        # Estelas sombrías de las embestidas intangibles
+        for ghost in self.intangible_afterimages:
+            gx = float(ghost["x"]) - cam_x
+            gy = float(ghost["y"]) - cam_y
+            g_ang = float(ghost["angle"])
+            ratio = float(ghost["life"]) / max(0.01, float(ghost["max_life"]))
+            g_surf = pygame.Surface((130, 130), pygame.SRCALPHA)
+            gc = 65
+            g_pts = _rotate_points(
+                [(42, -8), (42, 8), (22, 26), (-4, 24), (-32, 0), (-4, -24), (22, -26)],
+                g_ang,
+                gc,
+                gc,
+            )
+            pygame.draw.polygon(g_surf, (95, 28, 138, int(115 * ratio)), g_pts)
+            pygame.draw.polygon(g_surf, (230, 90, 255, int(145 * ratio)), g_pts, 2)
+            surface.blit(g_surf, (int(gx) - gc, int(gy) - gc))
+
+        # Cortes de triple garra luminosa durante embestidas y ataques del Tigre
+        for slash in self.claw_slashes:
+            sl_x = float(slash["x"]) - cam_x
+            sl_y = float(slash["y"]) - cam_y
+            sl_ang = float(slash["angle"])
+            sl_scale = float(slash["scale"])
+            sl_col = slash["color"]
+            flip = float(slash["flip"])
+            ratio = float(slash["life"]) / max(0.01, float(slash["max_life"]))
+            prog = 1.0 - ratio
+            alpha_main = int(220 * ratio)
+            alpha_core = int(245 * ratio)
+            buf_r = int(84 * sl_scale)
+            sl_surf = pygame.Surface((buf_r * 2, buf_r * 2), pygame.SRCALPHA)
+            for claw_idx in (-1, 0, 1):
+                lat = claw_idx * 13.0 * sl_scale
+                reach = (32.0 + 26.0 * prog) * sl_scale
+                curve = flip * (18.0 + abs(claw_idx) * 4.0) * sl_scale
+                local_arc = [
+                    (-reach * 0.55, lat - curve * 0.55),
+                    (0.0, lat + curve * 0.25),
+                    (reach * 0.65, lat + curve * 0.72),
+                    (reach * 0.92, lat + curve * 0.35),
+                    (reach * 0.15, lat - curve * 0.05),
+                ]
+                pts_arc = _rotate_points(local_arc, sl_ang, buf_r, buf_r)
+                pygame.draw.lines(sl_surf, (*sl_col, alpha_main), False, pts_arc[:4], max(2, int(5 * sl_scale * ratio)))
+                pygame.draw.lines(sl_surf, (255, 255, 255, alpha_core), False, pts_arc[1:4], max(1, int(2 * sl_scale)))
+            surface.blit(sl_surf, (int(sl_x) - buf_r, int(sl_y) - buf_r))
+
         sx = self.x - cam_x
         sy = self.y - cam_y
         sw, sh = surface.get_size()
@@ -3819,16 +4536,39 @@ class Boss:
         is_white_flash = self.flash_timer > 0.0
         is_wrong_flash = self.wrong_flash_timer > 0.0
         is_roaring = self.reorganize_timer > 0.0
-        base_color = COLOR_PURE_WHITE if is_white_flash else (
-            (180, 28, 72) if is_wrong_flash else self.rgb.get_color()
-        )
+        is_intangible = self.is_intangible
+        is_dying_flash = self.dying and self.death_flash_timer > 0.0 and self.death_flash_color is not None
+
+        if is_dying_flash and self.death_flash_color is not None:
+            base_color = self.death_flash_color
+        elif self.dying:
+            prog = 1.0 - (self.death_timer / max(0.01, BOSS_DEATH_DURATION))
+            wh = int(min(255, 80 + 175 * prog))
+            base_color = (wh, wh, min(255, wh + 18))
+        elif is_intangible:
+            base_color = (26, 16, 44)
+        elif is_white_flash:
+            base_color = COLOR_PURE_WHITE
+        elif is_wrong_flash:
+            base_color = (180, 28, 72)
+        else:
+            base_color = self.rgb.get_color()
+
         roar_pulse = 0.06 * math.sin(self.age * 24.0) if is_roaring else 0.0
-        scale = 1.0 + (0.09 if is_white_flash else self.hit_pulse * 0.4) + roar_pulse
+        death_pulse = (0.10 * math.sin(self.age * 36.0)) if self.dying else 0.0
+        scale = 1.0 + (0.09 if is_white_flash else self.hit_pulse * 0.4) + roar_pulse + death_pulse
         s = scale
 
-        aura_r = int(self.radius * (2.05 if is_roaring else (1.85 if self.enraged else 1.65)))
+        aura_r = int(self.radius * (2.25 if (is_intangible or self.dying) else (2.05 if is_roaring else (1.85 if self.enraged else 1.65))))
         aura = pygame.Surface((aura_r * 2 + 4, aura_r * 2 + 4), pygame.SRCALPHA)
-        if is_white_flash:
+        ac = aura_r + 2
+        if is_dying_flash and self.death_flash_color is not None:
+            aura_col = self.death_flash_color
+        elif self.dying:
+            aura_col = COLOR_PURE_WHITE
+        elif is_intangible:
+            aura_col = (145, 36, 205)
+        elif is_white_flash:
             aura_col = COLOR_PURE_WHITE
         elif is_wrong_flash:
             aura_col = COLOR_DANGER
@@ -3839,14 +4579,35 @@ class Boss:
         else:
             aura_col = base_color
         aura_alpha = (
-            165
-            if (is_white_flash or is_wrong_flash)
-            else (int(120 + 45 * math.sin(self.age * 16.0)) if is_roaring else ((85 if self.enraged else 55) + self.rgb.active_count() * 26))
+            185
+            if (is_white_flash or is_wrong_flash or is_dying_flash or self.dying)
+            else (
+                int(105 + 48 * math.sin(self.age * 16.0))
+                if is_intangible
+                else (
+                    int(120 + 45 * math.sin(self.age * 16.0))
+                    if is_roaring
+                    else ((85 if self.enraged else 55) + self.rgb.active_count() * 26)
+                )
+            )
         )
-        pygame.draw.circle(aura, (*aura_col, min(220, aura_alpha)), (aura_r + 2, aura_r + 2), aura_r)
-        surface.blit(aura, (int(sx) - aura_r - 2, int(sy) - aura_r - 2))
+        pygame.draw.circle(aura, (*aura_col, min(220, aura_alpha)), (ac, ac), aura_r)
+        if is_intangible:
+            # Anillo sombrío vibrante indicando estado intangible
+            ring_r = int(aura_r * (0.72 + 0.14 * math.sin(self.age * 12.0)))
+            pygame.draw.circle(aura, (220, 92, 255, 175), (ac, ac), ring_r, 3)
+        surface.blit(aura, (int(sx) - ac, int(sy) - ac))
 
-        tail_wag = math.sin(self.age * (8.0 if self.enraged else 6.0)) * 15.0
+        # Si es intangible, dibujamos el cuerpo del tigre sobre una capa translúcida con alpha reducido
+        if is_intangible:
+            buf_size = 200
+            target_surf = pygame.Surface((buf_size, buf_size), pygame.SRCALPHA)
+            draw_cx, draw_cy = float(buf_size // 2), float(buf_size // 2)
+        else:
+            target_surf = surface
+            draw_cx, draw_cy = sx, sy
+
+        tail_wag = math.sin(self.age * (10.0 if (self.enraged or is_intangible) else 6.0)) * 15.0
         tail_local = [
             (-26 * s, -4 * s),
             (-46 * s, tail_wag * 0.45 - 3 * s),
@@ -3854,13 +4615,13 @@ class Boss:
             (-50 * s, tail_wag * 0.55 + 5 * s),
             (-26 * s, 4 * s),
         ]
-        tail_pts = _rotate_points(tail_local, self.facing_angle, sx, sy)
-        pygame.draw.polygon(surface, base_color, tail_pts)
+        tail_pts = _rotate_points(tail_local, self.facing_angle, draw_cx, draw_cy)
+        pygame.draw.polygon(target_surf, base_color, tail_pts)
 
-        paw_l = _rotate_points([(22 * s, -22 * s), (36 * s, -32 * s), (12 * s, -34 * s)], self.facing_angle, sx, sy)
-        paw_r = _rotate_points([(22 * s, 22 * s), (36 * s, 32 * s), (12 * s, 34 * s)], self.facing_angle, sx, sy)
-        pygame.draw.polygon(surface, base_color, paw_l)
-        pygame.draw.polygon(surface, base_color, paw_r)
+        paw_l = _rotate_points([(22 * s, -22 * s), (36 * s, -32 * s), (12 * s, -34 * s)], self.facing_angle, draw_cx, draw_cy)
+        paw_r = _rotate_points([(22 * s, 22 * s), (36 * s, 32 * s), (12 * s, 34 * s)], self.facing_angle, draw_cx, draw_cy)
+        pygame.draw.polygon(target_surf, base_color, paw_l)
+        pygame.draw.polygon(target_surf, base_color, paw_r)
 
         silhouette_local = [
             (46 * s, -8 * s),
@@ -3877,44 +4638,86 @@ class Boss:
             (22 * s, -29 * s),
             (32 * s, -18 * s),
         ]
-        silhouette_pts = _rotate_points(silhouette_local, self.facing_angle, sx, sy)
-        pygame.draw.polygon(surface, base_color, silhouette_pts)
+        silhouette_pts = _rotate_points(silhouette_local, self.facing_angle, draw_cx, draw_cy)
+        pygame.draw.polygon(target_surf, base_color, silhouette_pts)
 
-        ear_l = _rotate_points([(16 * s, -19 * s), (5 * s, -36 * s), (26 * s, -24 * s)], self.facing_angle, sx, sy)
-        ear_r = _rotate_points([(16 * s, 19 * s), (5 * s, 36 * s), (26 * s, 24 * s)], self.facing_angle, sx, sy)
-        pygame.draw.polygon(surface, base_color, ear_l)
-        pygame.draw.polygon(surface, base_color, ear_r)
+        ear_l = _rotate_points([(17 * s, -19 * s), (2 * s, -40 * s), (29 * s, -24 * s)], self.facing_angle, draw_cx, draw_cy)
+        ear_r = _rotate_points([(17 * s, 19 * s), (2 * s, 40 * s), (29 * s, 24 * s)], self.facing_angle, draw_cx, draw_cy)
+        ear_l_in = _rotate_points([(17 * s, -22 * s), (7 * s, -34 * s), (24 * s, -25 * s)], self.facing_angle, draw_cx, draw_cy)
+        ear_r_in = _rotate_points([(17 * s, 22 * s), (7 * s, 34 * s), (24 * s, 25 * s)], self.facing_angle, draw_cx, draw_cy)
+        # Mechones felinos en las mejillas (perfil más feroz)
+        ruff_l = _rotate_points([(22 * s, -24 * s), (12 * s, -35 * s), (13 * s, -21 * s)], self.facing_angle, draw_cx, draw_cy)
+        ruff_r = _rotate_points([(22 * s, 24 * s), (12 * s, 35 * s), (13 * s, 21 * s)], self.facing_angle, draw_cx, draw_cy)
+        pygame.draw.polygon(target_surf, base_color, ruff_l)
+        pygame.draw.polygon(target_surf, base_color, ruff_r)
+        pygame.draw.polygon(target_surf, base_color, ear_l)
+        pygame.draw.polygon(target_surf, base_color, ear_r)
 
-        stripe_color = (210, 215, 232) if is_white_flash else (
-            (18, 18, 26) if base_color != COLOR_SHADOW_BASE else (120, 62, 130) if self.enraged else (85, 72, 112)
-        )
-        stripes_local = [
-            [(-4 * s, -25 * s), (-9 * s, -8 * s), (-15 * s, -22 * s)],
-            [(-4 * s, 25 * s), (-9 * s, 8 * s), (-15 * s, 22 * s)],
-            [(-18 * s, -19 * s), (-21 * s, -5 * s), (-27 * s, -15 * s)],
-            [(-18 * s, 19 * s), (-21 * s, 5 * s), (-27 * s, 15 * s)],
-            [(18 * s, -22 * s), (24 * s, -11 * s), (13 * s, -12 * s)],
-            [(18 * s, 22 * s), (24 * s, 11 * s), (13 * s, 12 * s)],
-            [(20 * s, -4 * s), (28 * s, 0), (20 * s, 4 * s)],
-        ]
-        for stripe in stripes_local:
-            pygame.draw.polygon(surface, stripe_color, _rotate_points(stripe, self.facing_angle, sx, sy))
-
-        rim_color = COLOR_PURE_WHITE if is_white_flash else (
-            COLOR_DANGER if is_wrong_flash else (
-                ((255, 95, 165) if self.enraged else (185, 105, 225))
-                if base_color == COLOR_SHADOW_BASE
-                else (245, 248, 255)
+        stripe_color = (210, 215, 232) if (is_white_flash or self.dying) else (
+            (135, 58, 185) if is_intangible else (
+                (18, 18, 26) if base_color != COLOR_SHADOW_BASE else (130, 58, 145) if self.enraged else (92, 74, 126)
             )
         )
-        pygame.draw.polygon(surface, rim_color, silhouette_pts, 2)
-        pygame.draw.polygon(surface, rim_color, ear_l, 2)
-        pygame.draw.polygon(surface, rim_color, ear_r, 2)
+        luminous_stripe = (
+            COLOR_PURE_WHITE
+            if (is_white_flash or self.dying)
+            else ((220, 108, 255) if is_intangible else ((255, 112, 175) if self.enraged else (178, 122, 235)))
+        )
+        pygame.draw.polygon(target_surf, stripe_color, ear_l_in)
+        pygame.draw.polygon(target_surf, stripe_color, ear_r_in)
 
-        nose_pts = _rotate_points([(44 * s, -4 * s), (44 * s, 4 * s), (38 * s, 0)], self.facing_angle, sx, sy)
-        pygame.draw.polygon(surface, stripe_color, nose_pts)
+        stripes_local = [
+            [(-4 * s, -26 * s), (-9 * s, -7 * s), (-15 * s, -22 * s)],
+            [(-4 * s, 26 * s), (-9 * s, 7 * s), (-15 * s, 22 * s)],
+            [(-18 * s, -19 * s), (-21 * s, -4 * s), (-27 * s, -15 * s)],
+            [(-18 * s, 19 * s), (-21 * s, 4 * s), (-27 * s, 15 * s)],
+            [(18 * s, -23 * s), (25 * s, -10 * s), (13 * s, -12 * s)],
+            [(18 * s, 23 * s), (25 * s, 10 * s), (13 * s, 12 * s)],
+            [(20 * s, -4 * s), (30 * s, 0), (20 * s, 4 * s)],
+            [(2 * s, -5 * s), (-12 * s, 0), (2 * s, 5 * s)],
+        ]
+        for idx_st, stripe in enumerate(stripes_local):
+            s_pts = _rotate_points(stripe, self.facing_angle, draw_cx, draw_cy)
+            pygame.draw.polygon(target_surf, stripe_color, s_pts)
+            # Borde luminoso sutil en las rayas principales para legibilidad en la penumbra
+            if base_color == COLOR_SHADOW_BASE or is_intangible or idx_st >= 6:
+                pygame.draw.lines(target_surf, luminous_stripe, False, s_pts[:2], 1)
 
-        self.rgb.draw_indicators(surface, sx, sy, self.radius + 6, elapsed_time, thickness=4)
+        # Garras visibles asomando en las zarpas delanteras
+        for sign in (-1.0, 1.0):
+            for c_off in (-3.0, 0.0, 3.0):
+                claw_seg = _rotate_points(
+                    [(32 * s + c_off, sign * (27 * s + c_off * 0.4)), (41 * s + c_off, sign * (33 * s + c_off * 0.5))],
+                    self.facing_angle,
+                    draw_cx,
+                    draw_cy,
+                )
+                pygame.draw.line(target_surf, luminous_stripe, claw_seg[0], claw_seg[1], 2)
+
+        rim_color = COLOR_PURE_WHITE if (is_white_flash or self.dying) else (
+            (220, 95, 255) if is_intangible else (
+                COLOR_DANGER if is_wrong_flash else (
+                    ((255, 95, 165) if self.enraged else (185, 105, 225))
+                    if base_color == COLOR_SHADOW_BASE
+                    else (245, 248, 255)
+                )
+            )
+        )
+        pygame.draw.polygon(target_surf, rim_color, silhouette_pts, 2)
+        pygame.draw.polygon(target_surf, rim_color, ear_l, 2)
+        pygame.draw.polygon(target_surf, rim_color, ear_r, 2)
+        pygame.draw.polygon(target_surf, rim_color, ruff_l, 1)
+        pygame.draw.polygon(target_surf, rim_color, ruff_r, 1)
+
+        nose_pts = _rotate_points([(44 * s, -4 * s), (44 * s, 4 * s), (38 * s, 0)], self.facing_angle, draw_cx, draw_cy)
+        pygame.draw.polygon(target_surf, stripe_color, nose_pts)
+
+        if is_intangible:
+            ghost_alpha = int(112 + 24 * math.sin(self.age * 16.0))
+            target_surf.set_alpha(ghost_alpha)
+            surface.blit(target_surf, (int(sx) - 100, int(sy) - 100))
+        elif not self.dying:
+            self.rgb.draw_indicators(surface, sx, sy, self.radius + 6, elapsed_time, thickness=4)
 
     def draw_eyes_overlay(
         self,
@@ -3922,7 +4725,7 @@ class Boss:
         font: pygame.font.Font,
         cam_offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
-        if not self.alive:
+        if not self.alive and not self.dying:
             return
         if self.in_illusion_phase:
             for tiger in self.illusion_tigers:
@@ -3936,13 +4739,35 @@ class Boss:
         if sx < -margin or sx > sw + margin or sy < -margin or sy > sh + margin:
             return
 
-        is_white_flash = self.flash_timer > 0.0
+        is_white_flash = self.flash_timer > 0.0 or self.dying
         s = 1.0 + (0.09 if is_white_flash else self.hit_pulse * 0.4)
-        eye_col = COLOR_PURE_WHITE if is_white_flash else ((255, 95, 95) if self.enraged else (255, 220, 70))
-        eye_l_pts = _rotate_points([(34 * s, -11 * s), (25 * s, -6 * s), (29 * s, -15 * s)], self.facing_angle, sx, sy)
-        eye_r_pts = _rotate_points([(34 * s, 11 * s), (25 * s, 6 * s), (29 * s, 15 * s)], self.facing_angle, sx, sy)
+        if self.dying and self.death_flash_timer > 0.0 and self.death_flash_color is not None:
+            eye_col = self.death_flash_color
+        elif is_white_flash:
+            eye_col = COLOR_PURE_WHITE
+        elif self.is_intangible:
+            eye_col = (232, 95, 255)
+        elif self.enraged:
+            eye_col = (255, 95, 95)
+        else:
+            eye_col = (255, 220, 70)
+
+        # Ojos felinos rasgados con halo y pupila vertical brillante
+        eye_l_pts = _rotate_points([(37 * s, -12 * s), (23 * s, -5 * s), (28 * s, -17 * s)], self.facing_angle, sx, sy)
+        eye_r_pts = _rotate_points([(37 * s, 12 * s), (23 * s, 5 * s), (28 * s, 17 * s)], self.facing_angle, sx, sy)
+        slit_l = _rotate_points([(33 * s, -11 * s), (27 * s, -11 * s)], self.facing_angle, sx, sy)
+        slit_r = _rotate_points([(33 * s, 11 * s), (27 * s, 11 * s)], self.facing_angle, sx, sy)
+        pygame.draw.polygon(surface, (18, 8, 24), eye_l_pts)
+        pygame.draw.polygon(surface, (18, 8, 24), eye_r_pts)
         pygame.draw.polygon(surface, eye_col, eye_l_pts)
         pygame.draw.polygon(surface, eye_col, eye_r_pts)
+        pygame.draw.polygon(surface, COLOR_PURE_WHITE, eye_l_pts, 1)
+        pygame.draw.polygon(surface, COLOR_PURE_WHITE, eye_r_pts, 1)
+        pygame.draw.line(surface, (20, 8, 28), slit_l[0], slit_l[1], 2)
+        pygame.draw.line(surface, (20, 8, 28), slit_r[0], slit_r[1], 2)
+
+        if self.dying:
+            return
 
         if self.telegraph_timer > 0.0 or self.reorganize_timer > 0.0:
             mouth_pos = _rotate_points([(46 * s, 0)], self.facing_angle, sx, sy)[0]
@@ -3951,6 +4776,18 @@ class Boss:
             pygame.draw.circle(surface, COLOR_PURE_WHITE, mouth_pos, max(3, mouth_r // 2))
 
         seq_y = max(HUD_HEIGHT + 30, int(sy - self.radius - 36))
+        if self.is_intangible:
+            # Insignia clara indicando que no acepta colores RGB durante Furia Intangible
+            badge_w, badge_h = 186, 32
+            badge_rect = pygame.Rect(int(sx) - badge_w // 2, seq_y - badge_h // 2, badge_w, badge_h)
+            badge = pygame.Surface((badge_w, badge_h), pygame.SRCALPHA)
+            pulse = 0.55 + 0.45 * math.sin(self.age * 14.0)
+            pygame.draw.rect(badge, (22, 10, 34, 224), badge.get_rect(), border_radius=12)
+            pygame.draw.rect(badge, (215, int(75 + 65 * pulse), 255, 235), badge.get_rect(), 2, border_radius=12)
+            surface.blit(badge, badge_rect.topleft)
+            lbl = font.render(f"INTANGIBLE {self.intangible_timer:.1f}s", True, (242, 185, 255))
+            surface.blit(lbl, lbl.get_rect(center=badge_rect.center))
+            return
         spacing = 46
         start_x = int(sx) - spacing
         panel_rect = pygame.Rect(start_x - 28, seq_y - 24, spacing * 2 + 56, 48)

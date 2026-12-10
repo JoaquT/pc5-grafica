@@ -37,6 +37,7 @@ from game.settings import (
     WORLD_HEIGHT,
     WORLD_WIDTH,
 )
+from game.sprite_loader import SpriteAssets, get_sprite_assets
 
 if TYPE_CHECKING:
     from game.entities import Bullet, PrismPillar
@@ -61,28 +62,58 @@ class Tree:
         canopy_radius: float,
         is_perimeter: bool = False,
         seed: int | None = None,
+        sprite_variant: dict[str, object] | None = None,
     ) -> None:
         self.x = x
         self.y = y
-        self.trunk_radius = trunk_radius
-        self.radius = trunk_radius  # Alias para compatibilidad con colisiones circulares
-        self.canopy_radius = canopy_radius
         self.is_perimeter = is_perimeter
         self.has_collision = (not is_perimeter) and INTERIOR_TREES_COLLIDE
+        self.is_pixel_art = sprite_variant is not None
 
         self.current_alpha: float = float(TREE_CANOPY_ALPHA_NORMAL)
         self._applied_alpha: int = -1
 
-        rng = random.Random(seed)
-        self.shadow_offset = (int(trunk_radius * 0.65) + 6, int(trunk_radius * 0.45) + 5)
-        self.shadow_surface = self._prerender_shadow(rng)
-        self.trunk_surface = self._prerender_trunk(rng)
-        self.canopy_surface = self._prerender_canopy(rng)
+        if sprite_variant is not None:
+            self.trunk_radius = float(sprite_variant["trunk_radius"])
+            self.radius = self.trunk_radius
+            self.canopy_radius = float(sprite_variant["canopy_radius"])
+            self._sprite_anchor_y = int(sprite_variant["anchor_y"])
+            self._sprite_trunk_top = int(sprite_variant["trunk_top"])
+            self.trunk_surface = sprite_variant["trunk"]
+            # Copia por árbol únicamente de la copa para poder variar su alpha individualmente
+            self.canopy_surface = sprite_variant["canopy"].copy()
+            self.shadow_surface = self._prerender_pixel_shadow()
+            self.shadow_offset = (0, 6)
+            self._shadow_half_w = self.shadow_surface.get_width() // 2
+            self._shadow_half_h = self.shadow_surface.get_height() // 2
+            self._trunk_half = self.trunk_surface.get_width() // 2
+            self._canopy_half = self.canopy_surface.get_width() // 2
+            self._canopy_h = self.canopy_surface.get_height()
+            self._trunk_h = self.trunk_surface.get_height()
+        else:
+            self.trunk_radius = trunk_radius
+            self.radius = trunk_radius
+            self.canopy_radius = canopy_radius
+            self._sprite_anchor_y = 0
+            self._sprite_trunk_top = 0
+            rng = random.Random(seed)
+            self.shadow_offset = (int(trunk_radius * 0.65) + 6, int(trunk_radius * 0.45) + 5)
+            self.shadow_surface = self._prerender_shadow(rng)
+            self.trunk_surface = self._prerender_trunk(rng)
+            self.canopy_surface = self._prerender_canopy(rng)
+            self._shadow_half_w = self.shadow_surface.get_width() // 2
+            self._shadow_half_h = self.shadow_surface.get_height() // 2
+            self._trunk_half = self.trunk_surface.get_width() // 2
+            self._canopy_half = self.canopy_surface.get_width() // 2
+            self._canopy_h = self.canopy_surface.get_height()
+            self._trunk_h = self.trunk_surface.get_height()
 
-        self._shadow_half_w = self.shadow_surface.get_width() // 2
-        self._shadow_half_h = self.shadow_surface.get_height() // 2
-        self._trunk_half = self.trunk_surface.get_width() // 2
-        self._canopy_half = self.canopy_surface.get_width() // 2
+    def _prerender_pixel_shadow(self) -> pygame.Surface:
+        rx = max(18, int(self.canopy_radius * 0.78))
+        ry = max(10, int(rx * 0.42))
+        surf = pygame.Surface((rx * 2 + 8, ry * 2 + 8), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (5, 9, 12, 82), pygame.Rect(4, 4, rx * 2, ry * 2))
+        return surf
 
     def _prerender_shadow(self, rng: random.Random) -> pygame.Surface:
         rx = int(self.canopy_radius * 0.68)
@@ -242,13 +273,21 @@ class Tree:
         return dx2 * dx2 + dy2 * dy2 <= hit_dist_sq
 
     def update(self, dt: float, player_x: float, player_y: float, player_radius: float) -> None:
-        dx = player_x - self.x
-        dy = player_y - self.y
-        trigger_r = self.canopy_radius + player_radius + 20.0
-        if dx * dx + dy * dy <= trigger_r * trigger_r:
-            target_alpha = float(TREE_CANOPY_ALPHA_NEAR)
+        if self.is_pixel_art:
+            # La copa pixel art se eleva por encima del tronco (self.y), así que comprobamos la caja del follaje
+            canopy_cy = self.y - self._sprite_anchor_y + self._canopy_h * 0.55
+            dx = player_x - self.x
+            dy = player_y - canopy_cy
+            rx = self._canopy_half + player_radius + 12.0
+            ry = self._canopy_h * 0.55 + player_radius + 14.0
+            near = (dx * dx) / max(1.0, rx * rx) + (dy * dy) / max(1.0, ry * ry) <= 1.0
         else:
-            target_alpha = float(TREE_CANOPY_ALPHA_NORMAL)
+            dx = player_x - self.x
+            dy = player_y - self.y
+            trigger_r = self.canopy_radius + player_radius + 20.0
+            near = dx * dx + dy * dy <= trigger_r * trigger_r
+
+        target_alpha = float(TREE_CANOPY_ALPHA_NEAR) if near else float(TREE_CANOPY_ALPHA_NORMAL)
         blend = 1.0 - math.exp(-TREE_CANOPY_FADE_SPEED * dt)
         self.current_alpha += (target_alpha - self.current_alpha) * blend
 
@@ -281,6 +320,18 @@ class Tree:
     ) -> None:
         sx = int(self.x - cam_x)
         sy = int(self.y - cam_y)
+        if self.is_pixel_art:
+            top_y = sy - self._sprite_anchor_y + self._sprite_trunk_top
+            if (
+                sx + self._trunk_half < 0
+                or sx - self._trunk_half > sw
+                or top_y + self._trunk_h < 0
+                or top_y > sh
+            ):
+                return
+            surface.blit(self.trunk_surface, (sx - self._trunk_half, top_y))
+            return
+
         if (
             sx + self._trunk_half < 0
             or sx - self._trunk_half > sw
@@ -302,6 +353,23 @@ class Tree:
     ) -> None:
         sx = self.x - cam_x
         sy = self.y - cam_y
+        if self.is_pixel_art:
+            px = int(sx)
+            top_y = int(sy) - self._sprite_anchor_y
+            if (
+                px + self._canopy_half < 0
+                or px - self._canopy_half > sw
+                or top_y + self._canopy_h < 0
+                or top_y > sh
+            ):
+                return
+            alpha_int = max(0, min(255, int(round(self.current_alpha))))
+            if alpha_int != self._applied_alpha:
+                self.canopy_surface.set_alpha(alpha_int)
+                self._applied_alpha = alpha_int
+            surface.blit(self.canopy_surface, (px - self._canopy_half, top_y))
+            return
+
         px = int(sx + (sx - view_cx) * TREE_CANOPY_PARALLAX)
         py = int(sy + (sy - view_cy) * TREE_CANOPY_PARALLAX)
         if (
@@ -415,6 +483,7 @@ class ForestEnvironment:
     """Gestiona todo el bosque nocturno procedural: suelo, árboles, arbustos, niebla y luciérnagas."""
 
     def __init__(self) -> None:
+        self.assets: SpriteAssets | None = None
         self.forest_floor: pygame.Surface | None = None
         self.interior_trees: list[Tree] = []
         self.perimeter_trees: list[Tree] = []
@@ -444,14 +513,18 @@ class ForestEnvironment:
         player_spawn: tuple[float, float] = (WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5),
         seed: int | None = None,
     ) -> None:
-        """Genera una sola vez el suelo orgánico, árboles, perímetro, niebla y luciérnagas."""
+        """Genera una sola vez el suelo pixel art (o procedural de respaldo), árboles, perímetro, niebla y luciérnagas."""
+        self.assets = get_sprite_assets()
         rng = random.Random(seed)
         self.interior_trees = self._generate_interior_trees(rng, pillars, player_spawn)
         self.perimeter_trees, self.perimeter_bushes = self._generate_perimeter(rng)
         self.all_trees = self.interior_trees + self.perimeter_trees
         self.all_trees.sort(key=lambda t: t.y)
 
-        self.forest_floor = self._prerender_floor(rng, pillars)
+        if self.assets.has_floor_tiles:
+            self.forest_floor = self._prerender_pixel_floor(rng, pillars)
+        else:
+            self.forest_floor = self._prerender_floor(rng, pillars)
         self.fog_banks = [FogBank(rng) for _ in range(max(0, FOG_COUNT))]
         self.fireflies = [Firefly(rng) for _ in range(max(0, FIREFLY_COUNT))]
 
@@ -487,6 +560,11 @@ class ForestEnvironment:
 
         return True
 
+    def _pick_tree_variant(self, rng: random.Random) -> dict[str, object] | None:
+        if self.assets is not None and self.assets.has_trees:
+            return rng.choice(self.assets.tree_variants)
+        return None
+
     def _generate_interior_trees(
         self,
         rng: random.Random,
@@ -520,7 +598,15 @@ class ForestEnvironment:
                     continue
                 if self._is_valid_tree_spot(x, y, trunk_r, trees, pillars, player_spawn, cx, cy):
                     trees.append(
-                        Tree(x, y, trunk_r, canopy_r, is_perimeter=False, seed=rng.randint(0, 10**9))
+                        Tree(
+                            x,
+                            y,
+                            trunk_r,
+                            canopy_r,
+                            is_perimeter=False,
+                            seed=rng.randint(0, 10**9),
+                            sprite_variant=self._pick_tree_variant(rng),
+                        )
                     )
                     break
 
@@ -534,7 +620,17 @@ class ForestEnvironment:
             y = rng.uniform(ARENA_TOP + pad_y, ARENA_BOTTOM - pad_y)
 
             if self._is_valid_tree_spot(x, y, trunk_r, trees, pillars, player_spawn, cx, cy):
-                trees.append(Tree(x, y, trunk_r, canopy_r, is_perimeter=False, seed=rng.randint(0, 10**9)))
+                trees.append(
+                    Tree(
+                        x,
+                        y,
+                        trunk_r,
+                        canopy_r,
+                        is_perimeter=False,
+                        seed=rng.randint(0, 10**9),
+                        sprite_variant=self._pick_tree_variant(rng),
+                    )
+                )
 
         return trees
 
@@ -569,56 +665,90 @@ class ForestEnvironment:
         """Genera un anillo denso e irregular de árboles y arbustos en todo el borde de 1800x1200."""
         p_trees: list[Tree] = []
         bushes: list[tuple[float, float, pygame.Surface, int]] = []
+        use_px_bushes = bool(self.assets is not None and len(self.assets.bushes) > 0)
+
+        def _make_bush() -> tuple[pygame.Surface, int]:
+            if use_px_bushes and self.assets is not None:
+                bsurf = rng.choice(self.assets.bushes)
+                return bsurf, bsurf.get_width() // 2
+            bsurf = self._build_bush_surface(rng, rng.randint(18, 28))
+            return bsurf, bsurf.get_width() // 2
 
         # Arbustos bajos superpuestos a lo largo de los 4 bordes
-        bush_step = 46
+        bush_step = 56 if use_px_bushes else 46
         for x in range(0, WORLD_WIDTH + 1, bush_step):
-            for edge_y, inward in ((6.0, 1.0), (float(WORLD_HEIGHT - 6), -1.0)):
-                bx = x + rng.uniform(-14.0, 14.0)
-                by = edge_y + inward * rng.uniform(-6.0, 16.0)
-                br = rng.randint(18, 28)
-                bsurf = self._build_bush_surface(rng, br)
-                bushes.append((bx, by, bsurf, bsurf.get_width() // 2))
+            for edge_y, inward in ((10.0, 1.0), (float(WORLD_HEIGHT - 8), -1.0)):
+                bx = x + rng.uniform(-16.0, 16.0)
+                by = edge_y + inward * rng.uniform(-4.0, 14.0)
+                bsurf, bhalf = _make_bush()
+                bushes.append((bx, by, bsurf, bhalf))
 
         for y in range(bush_step, WORLD_HEIGHT - bush_step + 1, bush_step):
-            for edge_x, inward in ((6.0, 1.0), (float(WORLD_WIDTH - 6), -1.0)):
-                bx = edge_x + inward * rng.uniform(-6.0, 16.0)
-                by = y + rng.uniform(-14.0, 14.0)
-                br = rng.randint(18, 28)
-                bsurf = self._build_bush_surface(rng, br)
-                bushes.append((bx, by, bsurf, bsurf.get_width() // 2))
+            for edge_x, inward in ((10.0, 1.0), (float(WORLD_WIDTH - 10), -1.0)):
+                bx = edge_x + inward * rng.uniform(-4.0, 14.0)
+                by = y + rng.uniform(-16.0, 16.0)
+                bsurf, bhalf = _make_bush()
+                bushes.append((bx, by, bsurf, bhalf))
 
         # Anillo irregular de árboles altos en todo el perímetro (bordes superior, inferior, izquierdo, derecho)
-        tree_step = 68
+        tree_step = 76 if (self.assets is not None and self.assets.has_trees) else 68
         for x in range(-12, WORLD_WIDTH + 16, tree_step):
-            for edge_y, inward in ((0.0, 1.0), (float(WORLD_HEIGHT), -1.0)):
+            for edge_y, inward in ((18.0, 1.0), (float(WORLD_HEIGHT + 6), -1.0)):
                 tx = x + rng.uniform(-18.0, 18.0)
                 ty = edge_y + inward * rng.uniform(-6.0, 18.0)
                 tr = rng.uniform(17.0, 24.0)
                 cr = rng.uniform(54.0, 78.0)
-                p_trees.append(Tree(tx, ty, tr, cr, is_perimeter=True, seed=rng.randint(0, 10**9)))
+                p_trees.append(
+                    Tree(
+                        tx,
+                        ty,
+                        tr,
+                        cr,
+                        is_perimeter=True,
+                        seed=rng.randint(0, 10**9),
+                        sprite_variant=self._pick_tree_variant(rng),
+                    )
+                )
 
         for y in range(tree_step - 12, WORLD_HEIGHT - tree_step + 24, tree_step):
-            for edge_x, inward in ((0.0, 1.0), (float(WORLD_WIDTH), -1.0)):
+            for edge_x, inward in ((8.0, 1.0), (float(WORLD_WIDTH - 8), -1.0)):
                 tx = edge_x + inward * rng.uniform(-6.0, 18.0)
                 ty = y + rng.uniform(-18.0, 18.0)
                 tr = rng.uniform(17.0, 24.0)
                 cr = rng.uniform(54.0, 78.0)
-                p_trees.append(Tree(tx, ty, tr, cr, is_perimeter=True, seed=rng.randint(0, 10**9)))
+                p_trees.append(
+                    Tree(
+                        tx,
+                        ty,
+                        tr,
+                        cr,
+                        is_perimeter=True,
+                        seed=rng.randint(0, 10**9),
+                        sprite_variant=self._pick_tree_variant(rng),
+                    )
+                )
 
         # Esquinas extra densas para redondear orgánicamente los 4 vértices
         corners = (
-            (18.0, 18.0),
-            (WORLD_WIDTH - 18.0, 18.0),
-            (18.0, WORLD_HEIGHT - 18.0),
-            (WORLD_WIDTH - 18.0, WORLD_HEIGHT - 18.0),
+            (22.0, 28.0),
+            (WORLD_WIDTH - 22.0, 28.0),
+            (22.0, WORLD_HEIGHT - 12.0),
+            (WORLD_WIDTH - 22.0, WORLD_HEIGHT - 12.0),
         )
         for cx, cy in corners:
             for _ in range(2):
                 tx = cx + rng.uniform(-14.0, 14.0)
                 ty = cy + rng.uniform(-14.0, 14.0)
                 p_trees.append(
-                    Tree(tx, ty, rng.uniform(18.0, 24.0), rng.uniform(64.0, 84.0), is_perimeter=True, seed=rng.randint(0, 10**9))
+                    Tree(
+                        tx,
+                        ty,
+                        rng.uniform(18.0, 24.0),
+                        rng.uniform(64.0, 84.0),
+                        is_perimeter=True,
+                        seed=rng.randint(0, 10**9),
+                        sprite_variant=self._pick_tree_variant(rng),
+                    )
                 )
 
         return p_trees, bushes
@@ -703,6 +833,592 @@ class ForestEnvironment:
 
         target.blit(surf, (cx - c, cy - c))
 
+    def _sample_spline(
+        self,
+        waypoints: list[tuple[float, float]],
+        steps_per_seg: int = 24,
+    ) -> list[tuple[float, float]]:
+        """Interpolación Catmull-Rom suave para senderos sinuosos naturales."""
+        if len(waypoints) < 2:
+            return list(waypoints)
+        pts = [waypoints[0]] + list(waypoints) + [waypoints[-1]]
+        sampled: list[tuple[float, float]] = []
+        for i in range(1, len(pts) - 2):
+            p0, p1, p2, p3 = pts[i - 1], pts[i], pts[i + 1], pts[i + 2]
+            for s in range(steps_per_seg):
+                t = s / float(steps_per_seg)
+                t2 = t * t
+                t3 = t2 * t
+                x = 0.5 * (
+                    (2.0 * p1[0])
+                    + (-p0[0] + p2[0]) * t
+                    + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                    + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3
+                )
+                y = 0.5 * (
+                    (2.0 * p1[1])
+                    + (-p0[1] + p2[1]) * t
+                    + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                    + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+                )
+                sampled.append((x, y))
+        sampled.append(waypoints[-1])
+        return sampled
+
+    def _draw_winding_paths(
+        self,
+        target: pygame.Surface,
+        rng: random.Random,
+        pillars: list[PrismPillar],
+    ) -> None:
+        """Traza 3 senderos orgánicos de tierra húmeda que cruzan el claro central y conectan espejos."""
+        cx = WORLD_WIDTH * 0.5
+        cy = WORLD_HEIGHT * 0.5
+        path_layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA)
+
+        # 1. Sendero principal Oeste <-> Este pasando por el claro central y flancos de espejos
+        w_e_pts = [
+            (ARENA_LEFT + 28.0, cy + rng.uniform(-70.0, 70.0)),
+            (cx - 655.0, cy + rng.uniform(-22.0, 22.0)),
+            (cx - 320.0, cy - 115.0 + rng.uniform(-28.0, 28.0)),
+            (cx, cy + rng.uniform(-16.0, 16.0)),
+            (cx + 320.0, cy + 115.0 + rng.uniform(-28.0, 28.0)),
+            (cx + 655.0, cy + rng.uniform(-22.0, 22.0)),
+            (ARENA_RIGHT - 28.0, cy + rng.uniform(-70.0, 70.0)),
+        ]
+        # 2. Sendero Norte <-> Sur conectando claros norte/sur de espejos con el centro
+        n_s_pts = [
+            (cx - 180.0 + rng.uniform(-45.0, 45.0), ARENA_TOP + 26.0),
+            (cx - 340.0, cy - 395.0),
+            (cx - 140.0 + rng.uniform(-35.0, 35.0), cy - 180.0),
+            (cx, cy),
+            (cx + 150.0 + rng.uniform(-35.0, 35.0), cy + 190.0),
+            (cx + 345.0, cy + 395.0),
+            (cx + 210.0 + rng.uniform(-45.0, 45.0), ARENA_BOTTOM - 26.0),
+        ]
+        # 3. Sendero diagonal secundario enlazando espejos noreste y suroeste
+        diag_pts = [
+            (cx + 365.0, cy - 410.0),
+            (cx + 310.0, cy - 195.0),
+            (cx + 95.0, cy - 45.0),
+            (cx - 125.0, cy + 65.0),
+            (cx - 315.0, cy + 205.0),
+            (cx - 365.0, cy + 410.0),
+        ]
+
+        specs = (
+            (w_e_pts, 34, 1.0),
+            (n_s_pts, 28, 0.92),
+            (diag_pts, 22, 0.82),
+        )
+        for waypoints, half_w, strength in specs:
+            samples = self._sample_spline(waypoints, steps_per_seg=22)
+            # Capa externa húmeda oscura
+            outer_a = int(68 * strength)
+            mid_a = int(102 * strength)
+            core_a = int(62 * strength)
+            for idx, (px, py) in enumerate(samples):
+                wob = math.sin(idx * 0.45) * 4.5
+                r_out = max(10, int(half_w + wob))
+                r_mid = max(7, int(r_out * 0.72))
+                r_core = max(4, int(r_out * 0.42))
+                ix, iy = int(px), int(py)
+                pygame.draw.circle(path_layer, (24, 22, 17, outer_a), (ix, iy), r_out)
+                pygame.draw.circle(path_layer, (34, 28, 21, mid_a), (ix, iy), r_mid)
+                if idx % 2 == 0:
+                    pygame.draw.circle(path_layer, (42, 35, 26, core_a), (ix + 1, iy), r_core)
+                # Piedras planas hundidas ocasionales marcando el camino
+                if idx % 14 == 5 and rng.random() < 0.65:
+                    ox = rng.randint(-r_mid // 2, r_mid // 2)
+                    oy = rng.randint(-r_mid // 2, r_mid // 2)
+                    sw = rng.randint(8, 15)
+                    sh = rng.randint(6, 11)
+                    pygame.draw.ellipse(path_layer, (44, 46, 42, 118), (ix + ox - sw // 2, iy + oy - sh // 2, sw, sh))
+
+        # Sutiles ramales cortos hacia los espejos cercanos que queden al margen
+        for pillar in pillars:
+            ang = math.atan2(cy - pillar.y, cx - pillar.x)
+            for step in range(1, 5):
+                dist = 52.0 + step * 18.0
+                sx = int(pillar.x + math.cos(ang) * dist)
+                sy = int(pillar.y + math.sin(ang) * dist)
+                pygame.draw.circle(path_layer, (32, 27, 21, 52), (sx, sy), max(8, 22 - step * 3))
+
+        target.blit(path_layer, (0, 0))
+
+    def _draw_tree_roots(self, target: pygame.Surface, rng: random.Random) -> None:
+        """Dibuja raíces ramificadas en el suelo alrededor de los árboles interiores decorativos."""
+        root_layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA)
+        for tree in self.interior_trees:
+            root_count = rng.randint(4, 6)
+            base_ang = rng.uniform(0.0, math.tau)
+            for i in range(root_count):
+                ang = base_ang + i * (math.tau / root_count) + rng.uniform(-0.28, 0.28)
+                length = tree.trunk_radius + rng.uniform(24.0, 52.0)
+                cur_x = tree.x + math.cos(ang) * (tree.trunk_radius * 0.55)
+                cur_y = tree.y + math.sin(ang) * (tree.trunk_radius * 0.55)
+                segs = 4
+                cur_ang = ang
+                for seg in range(segs):
+                    step_len = length / segs
+                    cur_ang += rng.uniform(-0.34, 0.34)
+                    nx = cur_x + math.cos(cur_ang) * step_len
+                    ny = cur_y + math.sin(cur_ang) * step_len
+                    w = max(2, int(6 - seg * 1.2))
+                    # Sombra de raíz y corteza oscura
+                    pygame.draw.line(root_layer, (8, 12, 10, 130), (int(cur_x + 2), int(cur_y + 2)), (int(nx + 2), int(ny + 2)), w + 1)
+                    pygame.draw.line(root_layer, (38, 27, 20, 210), (int(cur_x), int(cur_y)), (int(nx), int(ny)), w)
+                    if seg == 1:
+                        pygame.draw.line(root_layer, (34, 48, 30, 145), (int(cur_x), int(cur_y - 1)), (int(nx), int(ny - 1)), max(1, w - 2))
+                    # Pequeña bifurcación secundaria
+                    if seg in (1, 2) and rng.random() < 0.65:
+                        sub_ang = cur_ang + rng.choice((-0.65, 0.65))
+                        sub_len = step_len * rng.uniform(0.75, 1.15)
+                        sx = nx + math.cos(sub_ang) * sub_len
+                        sy = ny + math.sin(sub_ang) * sub_len
+                        pygame.draw.line(root_layer, (34, 24, 18, 175), (int(nx), int(ny)), (int(sx), int(sy)), max(1, w - 2))
+                    cur_x, cur_y = nx, ny
+        target.blit(root_layer, (0, 0))
+
+    def _draw_fallen_logs_and_stumps(
+        self,
+        target: pygame.Surface,
+        rng: random.Random,
+        pillars: list[PrismPillar],
+    ) -> list[tuple[float, float]]:
+        """Dibuja troncos caídos y tocones detallados (sin colisión) en el suelo."""
+        prop_layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA)
+        placed: list[tuple[float, float]] = []
+        cx = WORLD_WIDTH * 0.5
+        cy = WORLD_HEIGHT * 0.5
+
+        def _valid_prop_pos(x: float, y: float, min_pad: float) -> bool:
+            if math.hypot(x - cx, y - cy) < 165.0:
+                return False
+            for pillar in pillars:
+                if math.hypot(x - pillar.x, y - pillar.y) < pillar.radius + min_pad + 38.0:
+                    return False
+            for tree in self.interior_trees:
+                if math.hypot(x - tree.x, y - tree.y) < tree.trunk_radius + min_pad + 34.0:
+                    return False
+            for ox, oy in placed:
+                if math.hypot(x - ox, y - oy) < min_pad * 2.4 + 45.0:
+                    return False
+            return True
+
+        # 6 troncos caídos con corteza, vetas y musgo oliva oscuro
+        log_target = 6
+        for _ in range(90):
+            if len(placed) >= log_target:
+                break
+            lx = rng.uniform(ARENA_LEFT + 110.0, ARENA_RIGHT - 110.0)
+            ly = rng.uniform(ARENA_TOP + 100.0, ARENA_BOTTOM - 100.0)
+            if not _valid_prop_pos(lx, ly, 42.0):
+                continue
+            placed.append((lx, ly))
+            ang = rng.uniform(0.0, math.tau)
+            half_len = rng.uniform(28.0, 44.0)
+            half_w = rng.uniform(8.0, 11.5)
+            ax, ay = math.cos(ang), math.sin(ang)
+            nx, ny = -ay, ax
+
+            # Sombra proyectada en el suelo
+            sh_pts = [
+                (int(lx - ax * half_len - nx * half_w + 4), int(ly - ay * half_len - ny * half_w + 5)),
+                (int(lx + ax * half_len - nx * half_w + 4), int(ly + ay * half_len - ny * half_w + 5)),
+                (int(lx + ax * half_len + nx * half_w + 4), int(ly + ay * half_len + ny * half_w + 5)),
+                (int(lx - ax * half_len + nx * half_w + 4), int(ly - ay * half_len + ny * half_w + 5)),
+            ]
+            pygame.draw.polygon(prop_layer, (7, 11, 10, 128), sh_pts)
+
+            # Cuerpo de corteza oscura
+            body_pts = [
+                (int(lx - ax * half_len - nx * half_w), int(ly - ay * half_len - ny * half_w)),
+                (int(lx + ax * half_len - nx * half_w), int(ly + ay * half_len - ny * half_w)),
+                (int(lx + ax * half_len + nx * half_w), int(ly + ay * half_len + ny * half_w)),
+                (int(lx - ax * half_len + nx * half_w), int(ly - ay * half_len + ny * half_w)),
+            ]
+            pygame.draw.polygon(prop_layer, (44, 31, 22, 232), body_pts)
+            pygame.draw.polygon(prop_layer, (26, 18, 13, 235), body_pts, 2)
+
+            # Vetas longitudinales de corteza
+            for off in (-0.42, 0.05, 0.45):
+                p0 = (int(lx - ax * (half_len * 0.85) + nx * (half_w * off)), int(ly - ay * (half_len * 0.85) + ny * (half_w * off)))
+                p1 = (int(lx + ax * (half_len * 0.85) + nx * (half_w * off)), int(ly + ay * (half_len * 0.85) + ny * (half_w * off)))
+                vcol = (56, 41, 29, 175) if off < 0 else (30, 21, 15, 195)
+                pygame.draw.line(prop_layer, vcol, p0, p1, 1)
+
+            # Extremos cortados con madera desaturada y anillo central
+            for sign in (-1.0, 1.0):
+                ex = int(lx + ax * half_len * sign)
+                ey = int(ly + ay * half_len * sign)
+                er = max(5, int(half_w * 0.92))
+                pygame.draw.circle(prop_layer, (30, 21, 15, 235), (ex, ey), er)
+                pygame.draw.circle(prop_layer, (66, 52, 36, 225), (ex, ey), max(3, er - 2))
+                pygame.draw.circle(prop_layer, (48, 36, 25, 190), (ex, ey), max(2, er // 2), 1)
+
+            # Parches sutiles de musgo oliva oscuro sobre el tronco
+            for _m in range(rng.randint(2, 4)):
+                u = rng.uniform(-half_len * 0.65, half_len * 0.65)
+                v = rng.uniform(-half_w * 0.75, half_w * 0.35)
+                mx = int(lx + ax * u + nx * v)
+                my = int(ly + ay * u + ny * v)
+                mr = rng.randint(4, 7)
+                pygame.draw.circle(prop_layer, (34, 52, 30, 185), (mx, my), mr)
+                pygame.draw.circle(prop_layer, (46, 66, 38, 130), (mx - 1, my - 1), max(2, mr - 2))
+
+        # 7 tocones antiguos con anillos concéntricos, grietas y musgo
+        stump_target = len(placed) + 7
+        for _ in range(95):
+            if len(placed) >= stump_target:
+                break
+            sx = rng.uniform(ARENA_LEFT + 95.0, ARENA_RIGHT - 95.0)
+            sy = rng.uniform(ARENA_TOP + 90.0, ARENA_BOTTOM - 90.0)
+            if not _valid_prop_pos(sx, sy, 24.0):
+                continue
+            placed.append((sx, sy))
+            r = rng.randint(12, 18)
+            ix, iy = int(sx), int(sy)
+
+            # Sombra del tocón y pequeñas raíces
+            pygame.draw.ellipse(prop_layer, (7, 11, 10, 128), (ix - r + 2, iy - int(r * 0.75) + 4, r * 2 + 4, int(r * 1.7)))
+            for k in range(4):
+                ra = k * (math.tau / 4.0) + rng.uniform(-0.35, 0.35)
+                rx = int(ix + math.cos(ra) * (r + rng.randint(4, 9)))
+                ry = int(iy + math.sin(ra) * (r + rng.randint(4, 9)))
+                pygame.draw.line(prop_layer, (36, 26, 19, 215), (ix, iy), (rx, ry), 4)
+
+            # Corteza y superficie cortada con anillos
+            pygame.draw.circle(prop_layer, (34, 24, 17, 242), (ix, iy), r)
+            pygame.draw.circle(prop_layer, (68, 54, 38, 232), (ix, iy), max(4, r - 3))
+            pygame.draw.circle(prop_layer, (50, 38, 26, 195), (ix, iy), max(3, int(r * 0.62)), 1)
+            pygame.draw.circle(prop_layer, (46, 34, 24, 175), (ix, iy), max(2, int(r * 0.34)), 1)
+            # Grieta radial
+            cr_ang = rng.uniform(0.0, math.tau)
+            pygame.draw.line(
+                prop_layer,
+                (28, 20, 14, 210),
+                (ix, iy),
+                (int(ix + math.cos(cr_ang) * (r - 2)), int(iy + math.sin(cr_ang) * (r - 2))),
+                1,
+            )
+            # Toque de musgo en un costado del tocón
+            ma = cr_ang + math.pi * 0.85
+            mx = int(ix + math.cos(ma) * (r * 0.72))
+            my = int(iy + math.sin(ma) * (r * 0.72))
+            pygame.draw.circle(prop_layer, (36, 54, 32, 185), (mx, my), rng.randint(4, 6))
+
+        target.blit(prop_layer, (0, 0))
+        return placed
+
+    def _draw_mossy_rocks_and_leaves(
+        self,
+        target: pygame.Surface,
+        rng: random.Random,
+        pillars: list[PrismPillar],
+        prop_anchors: list[tuple[float, float]],
+    ) -> None:
+        """Dibuja grupos de rocas con musgo y hojarasca en tonos desaturados sin competir con RGB."""
+        detail_layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA)
+        cx = WORLD_WIDTH * 0.5
+        cy = WORLD_HEIGHT * 0.5
+
+        # 18 grupos de rocas musgosas (2 a 4 rocas por grupo)
+        rock_clusters = 18
+        drawn = 0
+        for _ in range(110):
+            if drawn >= rock_clusters:
+                break
+            rx = rng.uniform(ARENA_LEFT + 70.0, ARENA_RIGHT - 70.0)
+            ry = rng.uniform(ARENA_TOP + 70.0, ARENA_BOTTOM - 70.0)
+            if math.hypot(rx - cx, ry - cy) < 155.0:
+                continue
+            if any(math.hypot(rx - p.x, ry - p.y) < p.radius + 55.0 for p in pillars):
+                continue
+            drawn += 1
+            count = rng.randint(2, 4)
+            for j in range(count):
+                ox = rng.uniform(-18.0, 18.0) if j > 0 else 0.0
+                oy = rng.uniform(-14.0, 14.0) if j > 0 else 0.0
+                bx = int(rx + ox)
+                by = int(ry + oy)
+                rw = rng.randint(12, 22) if j == 0 else rng.randint(7, 15)
+                rh = rng.randint(9, 16) if j == 0 else rng.randint(6, 12)
+                shade = rng.randint(44, 64)
+                rock_col = (shade, shade + 3, shade + 1, 225)
+                hi_col = (shade + 14, shade + 16, shade + 13, 155)
+                pygame.draw.ellipse(detail_layer, (8, 12, 11, 125), (bx - rw // 2 + 2, by - rh // 2 + 3, rw, rh))
+                pygame.draw.ellipse(detail_layer, rock_col, (bx - rw // 2, by - rh // 2, rw, rh))
+                pygame.draw.ellipse(detail_layer, (26, 30, 28, 195), (bx - rw // 2, by - rh // 2, rw, rh), 1)
+                pygame.draw.ellipse(detail_layer, hi_col, (bx - rw // 3, by - rh // 3, max(3, rw // 2), max(2, rh // 3)))
+                # Parche de musgo verde oliva oscuro en el borde superior
+                if j == 0 or rng.random() < 0.6:
+                    mw = max(4, int(rw * 0.56))
+                    mh = max(3, int(rh * 0.42))
+                    pygame.draw.ellipse(detail_layer, (34, 52, 30, 185), (bx - mw // 2 - 1, by - rh // 2, mw, mh))
+
+        # Hojarasca dispersa en tonos desaturados (ocres apagados, marrones lodosos y verde oliva oscuro)
+        leaf_palette = (
+            (68, 54, 30, 155),   # Ocre apagado
+            (58, 44, 26, 150),   # Marrón ocre seco
+            (50, 36, 23, 158),   # Marrón lodoso
+            (38, 48, 27, 150),   # Verde oliva oscuro
+            (46, 52, 30, 142),   # Hoja musgosa apagada
+        )
+        # Anclas naturales cerca de árboles, troncos y zonas aleatorias del bosque
+        leaf_anchors: list[tuple[float, float]] = [
+            (t.x + rng.uniform(-65.0, 65.0), t.y + rng.uniform(-65.0, 65.0))
+            for t in self.interior_trees
+            for _ in range(3)
+        ] + [
+            (ax + rng.uniform(-48.0, 48.0), ay + rng.uniform(-48.0, 48.0))
+            for ax, ay in prop_anchors
+            for _ in range(2)
+        ]
+        for _ in range(95):
+            leaf_anchors.append((rng.uniform(46.0, WORLD_WIDTH - 46.0), rng.uniform(46.0, WORLD_HEIGHT - 46.0)))
+
+        for ax, ay in leaf_anchors:
+            leaves_here = rng.randint(2, 4)
+            for _ in range(leaves_here):
+                lx = int(max(36.0, min(WORLD_WIDTH - 36.0, ax + rng.uniform(-22.0, 22.0))))
+                ly = int(max(36.0, min(WORLD_HEIGHT - 36.0, ay + rng.uniform(-18.0, 18.0))))
+                col = rng.choice(leaf_palette)
+                ang = rng.uniform(0.0, math.tau)
+                r_len = rng.uniform(3.2, 5.4)
+                r_wid = r_len * 0.55
+                ca, sa = math.cos(ang), math.sin(ang)
+                pts = [
+                    (int(lx + ca * r_len), int(ly + sa * r_len)),
+                    (int(lx - sa * r_wid), int(ly + ca * r_wid)),
+                    (int(lx - ca * r_len), int(ly - sa * r_len)),
+                    (int(lx + sa * r_wid), int(ly - ca * r_wid)),
+                ]
+                pygame.draw.polygon(detail_layer, col, pts)
+
+        target.blit(detail_layer, (0, 0))
+
+    def _prerender_pixel_floor(
+        self,
+        rng: random.Random,
+        pillars: list[PrismPillar],
+    ) -> pygame.Surface:
+        """Pre-renderiza el suelo 1800x1200 con tileset pixel art Mystic Woods (una sola vez)."""
+        assert self.assets is not None and self.assets.grass_tile is not None
+        assets = self.assets
+        tile_sz = assets.tile_size
+        cols = math.ceil(WORLD_WIDTH / tile_sz)
+        rows = math.ceil(WORLD_HEIGHT / tile_sz)
+
+        floor = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT))
+
+        # 1. Fondo base: repetir tilesets/grass.png escalado y teñido de noche
+        grass_tile = assets.grass_tile
+        for r in range(rows):
+            ry = r * tile_sz
+            for c in range(cols):
+                floor.blit(grass_tile, (c * tile_sz, ry))
+
+        # 2. Mapa lógico de tierra (claro central + caminos sinuosos + bases de espejos)
+        dirt_grid: list[list[bool]] = [[False] * cols for _ in range(rows)]
+        cx_w = WORLD_WIDTH * 0.5
+        cy_w = WORLD_HEIGHT * 0.5
+
+        # 2a. Claro central natural para el Jefe Final
+        clearing_r = 178.0
+        for r in range(1, rows - 1):
+            ty = (r + 0.5) * tile_sz
+            for c in range(1, cols - 1):
+                tx = (c + 0.5) * tile_sz
+                ang = math.atan2(ty - cy_w, tx - cx_w)
+                wobble = 14.0 * math.sin(ang * 3.0 + 0.6) + 8.0 * math.cos(ang * 5.0)
+                if math.hypot(tx - cx_w, ty - cy_w) <= clearing_r + wobble:
+                    dirt_grid[r][c] = True
+
+        # 2b. Sendero sinuoso Oeste <-> Este y sendero Norte <-> Sur enlazando zonas de espejos
+        def _carve_spline(waypoints: list[tuple[float, float]], half_tiles: float) -> None:
+            pts = self._sample_spline(waypoints, steps_per_seg=18)
+            rad_px = half_tiles * tile_sz
+            for px, py in pts:
+                c0 = max(1, int((px - rad_px) // tile_sz))
+                c1 = min(cols - 2, int((px + rad_px) // tile_sz))
+                r0 = max(1, int((py - rad_px) // tile_sz))
+                r1 = min(rows - 2, int((py + rad_px) // tile_sz))
+                for rr in range(r0, r1 + 1):
+                    ty = (rr + 0.5) * tile_sz
+                    for cc in range(c0, c1 + 1):
+                        tx = (cc + 0.5) * tile_sz
+                        if math.hypot(tx - px, ty - py) <= rad_px:
+                            dirt_grid[rr][cc] = True
+
+        w_e_pts = [
+            (ARENA_LEFT + 70.0, cy_w + rng.uniform(-55.0, 55.0)),
+            (cx_w - 655.0, cy_w + rng.uniform(-24.0, 24.0)),
+            (cx_w - 320.0, cy_w - 135.0 + rng.uniform(-24.0, 24.0)),
+            (cx_w, cy_w),
+            (cx_w + 320.0, cy_w + 135.0 + rng.uniform(-24.0, 24.0)),
+            (cx_w + 655.0, cy_w + rng.uniform(-24.0, 24.0)),
+            (ARENA_RIGHT - 70.0, cy_w + rng.uniform(-55.0, 55.0)),
+        ]
+        n_s_pts = [
+            (cx_w - 280.0, ARENA_TOP + 68.0),
+            (cx_w - 355.0, cy_w - 395.0),
+            (cx_w - 170.0, cy_w - 185.0),
+            (cx_w, cy_w),
+            (cx_w + 175.0, cy_w + 185.0),
+            (cx_w + 355.0, cy_w + 395.0),
+            (cx_w + 280.0, ARENA_BOTTOM - 68.0),
+        ]
+        diag_pts = [
+            (cx_w + 365.0, cy_w - 410.0),
+            (cx_w + 310.0, cy_w - 205.0),
+            (cx_w, cy_w),
+            (cx_w - 310.0, cy_w + 205.0),
+            (cx_w - 365.0, cy_w + 410.0),
+        ]
+        _carve_spline(w_e_pts, 0.92)
+        _carve_spline(n_s_pts, 0.80)
+        _carve_spline(diag_pts, 0.68)
+
+        # Pequeñas bases de tierra bajo los espejos prismáticos
+        for pillar in pillars:
+            pc = max(1, min(cols - 2, int(pillar.x // tile_sz)))
+            pr = max(1, min(rows - 2, int(pillar.y // tile_sz)))
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    rr, cc = pr + dr, pc + dc
+                    if 1 <= rr < rows - 1 and 1 <= cc < cols - 1:
+                        tx = (cc + 0.5) * tile_sz
+                        ty = (rr + 0.5) * tile_sz
+                        if math.hypot(tx - pillar.x, ty - pillar.y) <= tile_sz * 1.15:
+                            dirt_grid[rr][cc] = True
+
+        # 2c. Estampar autotiles exactos de plains.png (bitmask 4-bits + esquinas internas)
+        if assets.dirt_tiles:
+            def _is_dirt(rr: int, cc: int) -> bool:
+                if 0 <= rr < rows and 0 <= cc < cols:
+                    return dirt_grid[rr][cc]
+                return False
+
+            for r in range(rows):
+                ry = r * tile_sz
+                for c in range(cols):
+                    if not dirt_grid[r][c]:
+                        continue
+                    mask = 0
+                    if _is_dirt(r - 1, c):
+                        mask |= 1  # N
+                    if _is_dirt(r, c + 1):
+                        mask |= 2  # E
+                    if _is_dirt(r + 1, c):
+                        mask |= 4  # S
+                    if _is_dirt(r, c - 1):
+                        mask |= 8  # W
+
+                    tile_surf = assets.dirt_tiles.get(mask, assets.dirt_tiles[15])
+                    if mask == 15 and assets.dirt_inner_corners:
+                        missing_diags = []
+                        if not _is_dirt(r + 1, c + 1):
+                            missing_diags.append("se")
+                        if not _is_dirt(r + 1, c - 1):
+                            missing_diags.append("sw")
+                        if not _is_dirt(r - 1, c + 1):
+                            missing_diags.append("ne")
+                        if not _is_dirt(r - 1, c - 1):
+                            missing_diags.append("nw")
+                        if len(missing_diags) == 1 and missing_diags[0] in assets.dirt_inner_corners:
+                            tile_surf = assets.dirt_inner_corners[missing_diags[0]]
+
+                    floor.blit(tile_surf, (c * tile_sz, ry))
+
+        # 3. Decoración de suelo sin colisión: pasto (decor_16x16 / decor_8x8) y piedritas en tierra
+        if assets.grass_decors:
+            for _ in range(175):
+                gx = rng.randint(56, WORLD_WIDTH - 56)
+                gy = rng.randint(56, WORLD_HEIGHT - 56)
+                gc = min(cols - 1, gx // tile_sz)
+                gr = min(rows - 1, gy // tile_sz)
+                if dirt_grid[gr][gc]:
+                    continue
+                if any(math.hypot(gx - p.x, gy - p.y) < p.radius + 32.0 for p in pillars):
+                    continue
+                spr = rng.choice(assets.grass_decors)
+                floor.blit(spr, (gx - spr.get_width() // 2, gy - spr.get_height() // 2))
+
+        if assets.dirt_pebbles:
+            for _ in range(85):
+                px = rng.randint(60, WORLD_WIDTH - 60)
+                py = rng.randint(60, WORLD_HEIGHT - 60)
+                pc = min(cols - 1, px // tile_sz)
+                pr = min(rows - 1, py // tile_sz)
+                if not dirt_grid[pr][pc] and rng.random() > 0.22:
+                    continue
+                if any(math.hypot(px - p.x, py - p.y) < p.radius + 26.0 for p in pillars):
+                    continue
+                spr = rng.choice(assets.dirt_pebbles)
+                floor.blit(spr, (px - spr.get_width() // 2, py - spr.get_height() // 2))
+
+        # 4. Props decorativos sin colisión: tocones, rocas, fragmentos de cercas y señal de bosque
+        placed_props: list[tuple[float, float]] = []
+
+        def _valid_prop(x: float, y: float, min_gap: float) -> bool:
+            if math.hypot(x - cx_w, y - cy_w) < CENTER_CLEARING_RADIUS - 20.0:
+                return False
+            for pillar in pillars:
+                if math.hypot(x - pillar.x, y - pillar.y) < pillar.radius + min_gap + 42.0:
+                    return False
+            for tree in self.interior_trees:
+                if math.hypot(x - tree.x, y - tree.y) < tree.trunk_radius + min_gap + 38.0:
+                    return False
+            for ox, oy in placed_props:
+                if math.hypot(x - ox, y - oy) < min_gap * 2.2 + 38.0:
+                    return False
+            return True
+
+        def _scatter_sprites(sprites: list[pygame.Surface], target_count: int, min_gap: float, prefer_grass: bool = True) -> None:
+            if not sprites:
+                return
+            placed = 0
+            for _ in range(target_count * 18):
+                if placed >= target_count:
+                    break
+                sx = rng.uniform(ARENA_LEFT + 88.0, ARENA_RIGHT - 88.0)
+                sy = rng.uniform(ARENA_TOP + 86.0, ARENA_BOTTOM - 86.0)
+                sc = min(cols - 1, int(sx // tile_sz))
+                sr = min(rows - 1, int(sy // tile_sz))
+                if prefer_grass and dirt_grid[sr][sc]:
+                    continue
+                if not _valid_prop(sx, sy, min_gap):
+                    continue
+                spr = rng.choice(sprites)
+                floor.blit(spr, (int(sx) - spr.get_width() // 2, int(sy) - spr.get_height() // 2))
+                placed_props.append((sx, sy))
+                placed += 1
+
+        _scatter_sprites(assets.stumps, target_count=7, min_gap=32.0, prefer_grass=True)
+        _scatter_sprites(assets.rocks, target_count=14, min_gap=22.0, prefer_grass=False)
+        _scatter_sprites(assets.fence_pieces, target_count=5, min_gap=44.0, prefer_grass=True)
+        _scatter_sprites(assets.signs, target_count=2, min_gap=42.0, prefer_grass=True)
+
+        # Sutil círculo rúnico desgastado en el centro del claro del Jefe
+        rune_surf = pygame.Surface((320, 320), pygame.SRCALPHA)
+        pygame.draw.circle(rune_surf, (46, 62, 74, 62), (160, 160), 118, 2)
+        pygame.draw.circle(rune_surf, (40, 56, 68, 48), (160, 160), 74, 1)
+        floor.blit(rune_surf, (int(cx_w) - 160, int(cy_w) - 160))
+
+        # Sombra envolvente suave bajo el anillo arbolado del perímetro
+        edge_surf = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA)
+        for thickness, alpha in ((58, 38), (34, 62), (18, 96)):
+            pygame.draw.rect(
+                edge_surf,
+                (5, 9, 14, alpha),
+                pygame.Rect(0, 0, WORLD_WIDTH, WORLD_HEIGHT),
+                thickness,
+            )
+        floor.blit(edge_surf, (0, 0))
+
+        return floor.convert()
+
     def _prerender_floor(
         self,
         rng: random.Random,
@@ -728,10 +1444,20 @@ class ForestEnvironment:
                 alpha = rng.randint(60, 105)
             self._draw_organic_patch(floor, rng, px, py, rx, ry, col, alpha)
 
-        # Claros circulares de tierra/piedra en el centro y alrededor de los 6 monolitos
+        # Senderos sinuosos de tierra húmeda enlazando el claro central y espejos
+        self._draw_winding_paths(floor, rng, pillars)
+
+        # Claros circulares de tierra/piedra en el centro y alrededor de los monolitos
         self._draw_clearing_ring(floor, rng, WORLD_WIDTH // 2, WORLD_HEIGHT // 2, 175, is_central=True)
         for pillar in pillars:
             self._draw_clearing_ring(floor, rng, int(pillar.x), int(pillar.y), 74, is_central=False)
+
+        # Raíces ramificadas alrededor de los árboles interiores decorativos
+        self._draw_tree_roots(floor, rng)
+
+        # Troncos caídos, tocones, grupos de rocas con musgo y hojarasca desaturada (sin colisión)
+        prop_anchors = self._draw_fallen_logs_and_stumps(floor, rng, pillars)
+        self._draw_mossy_rocks_and_leaves(floor, rng, pillars, prop_anchors)
 
         # Grupos pequeños de briznas de pasto (líneas cortas en "V")
         grass_clusters = 210

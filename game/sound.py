@@ -10,6 +10,7 @@ import array
 import math
 from pathlib import Path
 import random
+import threading
 import time
 import pygame
 
@@ -74,6 +75,13 @@ def _sample_waveform(waveform: str, phase: float, rng: random.Random) -> float:
         return math.sin(phase)
     if waveform == "square":
         return 1.0 if math.sin(phase) >= 0.0 else -1.0
+    if waveform == "soft_square":
+        # Cuadrada suavizada (band-limited 3 armónicos) para timbre darksynth sin estridencia
+        return (
+            0.74 * math.sin(phase)
+            + 0.22 * math.sin(3.0 * phase)
+            + 0.08 * math.sin(5.0 * phase)
+        )
     if waveform == "triangle":
         return (2.0 / math.pi) * math.asin(math.sin(phase))
     if waveform == "noise":
@@ -93,21 +101,53 @@ def generate_tone(
     mod_depth: float = 0.0,
     seed: int = 1,
 ) -> list[float]:
-    """Genera una onda de frecuencia constante con envolvente suave."""
+    """Genera una onda de frecuencia constante con envolvente suave (optimizado en bucle local)."""
     total = max(1, int(SAMPLE_RATE * duration))
+    if total <= 1:
+        return [0.0]
     atk_n = min(total // 2, int(SAMPLE_RATE * attack))
     rel_n = min(total // 2, int(SAMPLE_RATE * release))
     rng = random.Random(seed)
+    sin = math.sin
+    asin = math.asin
+    two_over_pi = 2.0 / math.pi
     phase_step = math.tau * freq / SAMPLE_RATE
     phase = 0.0
+    inv_total = 1.0 / (total - 1)
+    inv_atk = (1.0 / atk_n) if atk_n > 0 else 0.0
+    inv_rel = (1.0 / rel_n) if rel_n > 0 else 0.0
+    rel_start = total - 1 - rel_n
+    has_mod = mod_rate > 0.0 and mod_depth > 0.0
+    mod_step = math.tau * mod_rate / SAMPLE_RATE
+    has_decay = decay_curve > 0.0
+    uniform = rng.uniform
     samples: list[float] = [0.0] * total
 
     for i in range(total):
-        env = _envelope(i, total, atk_n, rel_n, decay_curve)
-        if mod_rate > 0.0 and mod_depth > 0.0:
-            t = i / SAMPLE_RATE
-            env *= 1.0 - mod_depth * (0.5 - 0.5 * math.sin(math.tau * mod_rate * t))
-        samples[i] = _sample_waveform(waveform, phase, rng) * env * amplitude
+        env = amplitude
+        if i < atk_n:
+            env *= i * inv_atk
+        if has_decay:
+            env *= (1.0 - i * inv_total) ** decay_curve
+        if i > rel_start:
+            env *= (total - 1 - i) * inv_rel
+        if has_mod:
+            env *= 1.0 - mod_depth * (0.5 - 0.5 * sin(mod_step * i))
+
+        if waveform == "sine":
+            s = sin(phase)
+        elif waveform == "square":
+            s = 1.0 if sin(phase) >= 0.0 else -1.0
+        elif waveform == "soft_square":
+            s = 0.74 * sin(phase) + 0.22 * sin(3.0 * phase) + 0.08 * sin(5.0 * phase)
+        elif waveform == "triangle":
+            s = two_over_pi * asin(sin(phase))
+        elif waveform == "noise":
+            s = uniform(-1.0, 1.0)
+        else:
+            s = sin(phase)
+
+        samples[i] = s * env
         phase += phase_step
     return samples
 
@@ -128,27 +168,58 @@ def generate_sweep(
 ) -> list[float]:
     """Genera un barrido continuo de frecuencia (pitch sweep) sin cortes de fase."""
     total = max(1, int(SAMPLE_RATE * duration))
+    if total <= 1:
+        return [0.0]
     atk_n = min(total // 2, int(SAMPLE_RATE * attack))
     rel_n = min(total // 2, int(SAMPLE_RATE * release))
     rng = random.Random(seed)
+    sin = math.sin
+    asin = math.asin
+    two_over_pi = 2.0 / math.pi
+    tau_over_sr = math.tau / SAMPLE_RATE
     phase = 0.0
-    samples: list[float] = [0.0] * total
+    inv_total = 1.0 / (total - 1)
+    inv_atk = (1.0 / atk_n) if atk_n > 0 else 0.0
+    inv_rel = (1.0 / rel_n) if rel_n > 0 else 0.0
+    rel_start = total - 1 - rel_n
+    has_mod = mod_rate > 0.0 and mod_depth > 0.0
+    mod_step = math.tau * mod_rate / SAMPLE_RATE
+    has_decay = decay_curve > 0.0
+    use_exp = exponential and start_freq > 0.0 and end_freq > 0.0
     freq_ratio = end_freq / max(1.0, start_freq)
+    freq_diff = end_freq - start_freq
+    uniform = rng.uniform
+    samples: list[float] = [0.0] * total
 
     for i in range(total):
-        progress = i / max(1, total - 1)
-        if exponential and start_freq > 0.0 and end_freq > 0.0:
-            freq = start_freq * (freq_ratio ** progress)
+        progress = i * inv_total
+        freq = (start_freq * (freq_ratio ** progress)) if use_exp else (start_freq + freq_diff * progress)
+
+        env = amplitude
+        if i < atk_n:
+            env *= i * inv_atk
+        if has_decay:
+            env *= (1.0 - progress) ** decay_curve
+        if i > rel_start:
+            env *= (total - 1 - i) * inv_rel
+        if has_mod:
+            env *= 1.0 - mod_depth * (0.5 - 0.5 * sin(mod_step * i))
+
+        if waveform == "sine":
+            s = sin(phase)
+        elif waveform == "square":
+            s = 1.0 if sin(phase) >= 0.0 else -1.0
+        elif waveform == "soft_square":
+            s = 0.74 * sin(phase) + 0.22 * sin(3.0 * phase) + 0.08 * sin(5.0 * phase)
+        elif waveform == "triangle":
+            s = two_over_pi * asin(sin(phase))
+        elif waveform == "noise":
+            s = uniform(-1.0, 1.0)
         else:
-            freq = start_freq + (end_freq - start_freq) * progress
+            s = sin(phase)
 
-        env = _envelope(i, total, atk_n, rel_n, decay_curve)
-        if mod_rate > 0.0 and mod_depth > 0.0:
-            t = i / SAMPLE_RATE
-            env *= 1.0 - mod_depth * (0.5 - 0.5 * math.sin(math.tau * mod_rate * t))
-
-        samples[i] = _sample_waveform(waveform, phase, rng) * env * amplitude
-        phase += math.tau * freq / SAMPLE_RATE
+        samples[i] = s * env
+        phase += tau_over_sr * freq
     return samples
 
 
@@ -236,139 +307,257 @@ def mix_to_pcm16(tracks: list[tuple[list[float], float, int]]) -> array.array:
         for i, val in enumerate(samples):
             mixed[offset + i] += val * gain
 
-    peak = max((abs(v) for v in mixed), default=1.0)
-    norm = 0.96 / peak if peak > 0.96 else 1.0
-
-    pcm = array.array("h")
-    for val in mixed:
-        scaled = max(-1.0, min(1.0, val * norm))
-        pcm.append(int(scaled * 32767))
-    return pcm
+    peak = max(max(mixed), -min(mixed), 1e-6)
+    scale = (0.96 / peak if peak > 0.96 else 1.0) * 32767.0
+    return array.array("h", (int(v * scale) for v in mixed))
 
 
-def generate_arcade_action_loop(bpm: float = 152.0, bars: int = 8) -> array.array:
-    """Genera un bucle musical chiptune/synth frenético en La menor (~152 BPM, 8 compases).
+def generate_arcade_action_loop(bpm: float = 144.0, bars: int = 16) -> array.array:
+    """Genera un bucle darksynth/arcade de 16 compases en La menor (~144 BPM, Sección A + B).
 
-    Usa caché de clips cortos de notas y percusión para sintetizar 8 compases limpios
-    en memoria en pocos milisegundos sin clics en el borde del bucle.
+    Opera en un registro una octava más grave y cálido (timbre triangular + cuadrada suavizada),
+    con base rítmica marcada (bombo grave, caja filtrada, hi-hat suave) y bajo pulsante en corcheas.
+    Se sintetiza internamente a 22.05 kHz y se interpola linealmente a 44.1 kHz para un sonido
+    más analógico y un arranque rápido (< 0.4 s).
     """
+    synth_rate = SAMPLE_RATE // 2  # 22050 Hz -> upsample 2x limpio a 44100 Hz
     steps_per_bar = 16  # Semicorcheas
     total_steps = max(16, bars * steps_per_bar)
     step_dur = 60.0 / bpm / 4.0
-    step_samples = max(1, int(round(SAMPLE_RATE * step_dur)))
+    step_samples = max(1, int(round(synth_rate * step_dur)))
+    bar_samples = steps_per_bar * step_samples
     total_samples = total_steps * step_samples
-    buf = [0.0] * total_samples
 
-    def _stamp(clip: list[float], start: int, gain: float) -> None:
-        end = min(total_samples, start + len(clip))
+    def _stamp(target: list[float], clip: list[float], start: int, gain: float) -> None:
+        end = min(len(target), start + len(clip))
         for i in range(start, end):
-            buf[i] += clip[i - start] * gain
+            target[i] += clip[i - start] * gain
 
-    # --- Percusión sintetizada (bombo, caja de ruido y hi-hat) ---
-    kick = generate_sweep("sine", 154.0, 40.0, 0.125, amplitude=0.95, attack=0.002, release=0.025, decay_curve=2.1)
-    kick_click = generate_tone("triangle", 220.0, 0.028, amplitude=0.50, attack=0.001, release=0.01, decay_curve=2.4)
-    for i in range(min(len(kick), len(kick_click))):
-        kick[i] = max(-1.0, min(1.0, kick[i] + kick_click[i] * 0.45))
+    def _tone_lr(
+        waveform: str,
+        freq: float,
+        duration: float,
+        amp: float = 0.85,
+        attack: float = 0.005,
+        release: float = 0.02,
+        decay_curve: float = 1.6,
+    ) -> list[float]:
+        n = max(1, int(synth_rate * duration))
+        atk_n = min(n // 2, int(synth_rate * attack))
+        rel_n = min(n // 2, int(synth_rate * release))
+        step_p = math.tau * freq / synth_rate
+        phase = 0.0
+        out = [0.0] * n
+        inv_n = 1.0 / max(1, n - 1)
+        for i in range(n):
+            a_g = (i / atk_n) if (atk_n > 0 and i < atk_n) else 1.0
+            rem = n - 1 - i
+            r_g = (rem / rel_n) if (rel_n > 0 and rem < rel_n) else 1.0
+            body = (1.0 - i * inv_n) ** decay_curve
+            if waveform == "soft_square":
+                s_val = 0.74 * math.sin(phase) + 0.22 * math.sin(3.0 * phase) + 0.08 * math.sin(5.0 * phase)
+            elif waveform == "triangle":
+                s_val = (2.0 / math.pi) * math.asin(math.sin(phase))
+            else:
+                s_val = math.sin(phase)
+            out[i] = s_val * a_g * body * r_g * amp
+            phase += step_p
+        return out
 
-    snare_noise = generate_tone("noise", 0.0, 0.11, amplitude=0.82, attack=0.001, release=0.025, decay_curve=2.2, seed=211)
-    snare_body = generate_sweep("triangle", 230.0, 125.0, 0.075, amplitude=0.58, attack=0.001, release=0.02, decay_curve=2.0)
-    snare = [snare_noise[i] + (snare_body[i] * 0.65 if i < len(snare_body) else 0.0) for i in range(len(snare_noise))]
+    def _filtered_noise_lr(
+        duration: float,
+        alpha: float,
+        amp: float,
+        decay_curve: float,
+        seed: int,
+        highpass: bool = False,
+    ) -> list[float]:
+        n = max(1, int(synth_rate * duration))
+        rng = random.Random(seed)
+        out = [0.0] * n
+        lp = 0.0
+        inv_n = 1.0 / max(1, n - 1)
+        rel_n = min(n // 2, int(synth_rate * 0.018))
+        for i in range(n):
+            raw = rng.uniform(-1.0, 1.0)
+            lp += alpha * (raw - lp)
+            sig = (raw - lp) if highpass else lp
+            rem = n - 1 - i
+            r_g = (rem / rel_n) if (rel_n > 0 and rem < rel_n) else 1.0
+            env = ((1.0 - i * inv_n) ** decay_curve) * r_g
+            out[i] = sig * env * amp
+        return out
 
-    hihat_closed = generate_tone("noise", 0.0, 0.032, amplitude=0.55, attack=0.001, release=0.01, decay_curve=2.8, seed=307)
-    hihat_open = generate_tone("noise", 0.0, 0.078, amplitude=0.60, attack=0.001, release=0.02, decay_curve=2.0, seed=313)
+    # --- Percusión darksynth cálida (bombo grave, caja filtrada y hi-hat suave) ---
+    kick_n = max(1, int(synth_rate * 0.155))
+    kick = [0.0] * kick_n
+    k_phase = 0.0
+    k_ratio = 36.0 / 132.0
+    for i in range(kick_n):
+        prog = i / max(1, kick_n - 1)
+        freq = 132.0 * (k_ratio ** prog)
+        env = ((1.0 - prog) ** 1.95) * (min(1.0, i / 45.0))
+        kick[i] = math.sin(k_phase) * env * 0.96
+        k_phase += math.tau * freq / synth_rate
 
-    # Caché de notas melódicas y de bajo
+    snare_lp = _filtered_noise_lr(0.135, alpha=0.28, amp=0.92, decay_curve=2.1, seed=211, highpass=False)
+    snare_body = _tone_lr("triangle", 172.0, 0.085, amp=0.62, attack=0.002, release=0.02, decay_curve=2.2)
+    snare = [snare_lp[i] + (snare_body[i] * 0.65 if i < len(snare_body) else 0.0) for i in range(len(snare_lp))]
+
+    hihat_closed = _filtered_noise_lr(0.036, alpha=0.45, amp=0.42, decay_curve=2.6, seed=307, highpass=True)
+    hihat_open = _filtered_noise_lr(0.082, alpha=0.38, amp=0.46, decay_curve=1.9, seed=313, highpass=True)
+
+    # Pre-hornear 2 patrones de batería de 1 compás (normal y cierre) para estampar rapidísimo
+    drum_bar_a = [0.0] * bar_samples
+    drum_bar_b = [0.0] * bar_samples
+    drum_bar_fill = [0.0] * bar_samples
+    for s in range(steps_per_bar):
+        p = s * step_samples
+        # Sección A: pulso firme 4-on-floor + síncopa
+        if s in (0, 6, 8, 10):
+            _stamp(drum_bar_a, kick, p, 0.66)
+        if s in (4, 12):
+            _stamp(drum_bar_a, snare, p, 0.42)
+        if s % 2 == 0:
+            _stamp(drum_bar_a, hihat_open if s in (2, 10) else hihat_closed, p, 0.16 if s in (2, 10) else 0.11)
+        else:
+            _stamp(drum_bar_a, hihat_closed, p, 0.055)
+
+        # Sección B: groove más tenso y empujado
+        if s in (0, 3, 8, 10, 14):
+            _stamp(drum_bar_b, kick, p, 0.64 if s != 14 else 0.48)
+        if s in (4, 12):
+            _stamp(drum_bar_b, snare, p, 0.44)
+        if s % 2 == 0:
+            _stamp(drum_bar_b, hihat_open if s in (6, 14) else hihat_closed, p, 0.16 if s in (6, 14) else 0.12)
+        else:
+            _stamp(drum_bar_b, hihat_closed, p, 0.065)
+
+        # Compás de transición/cierre (compases 8 y 16)
+        if s in (0, 6, 8, 10, 14):
+            _stamp(drum_bar_fill, kick, p, 0.64)
+        if s in (4, 12, 13, 15):
+            _stamp(drum_bar_fill, snare, p, 0.44 if s in (4, 12) else 0.30)
+        if s % 2 == 0:
+            _stamp(drum_bar_fill, hihat_closed, p, 0.12)
+
+    # Caché de notas melódicas, arpegios y bajo (registro 1 octava más bajo y suave)
     note_cache: dict[tuple[str, int, int], list[float]] = {}
 
-    def _get_note(waveform: str, freq: float, dur_steps: float, decay: float = 1.45) -> list[float]:
-        dur = max(0.035, step_dur * dur_steps)
+    def _get_note(waveform: str, freq: float, dur_steps: float, decay: float = 1.65) -> list[float]:
+        dur = max(0.045, step_dur * dur_steps)
         key = (waveform, int(round(freq * 10)), int(round(dur * 1000)))
         clip = note_cache.get(key)
         if clip is None:
-            clip = generate_tone(
+            clip = _tone_lr(
                 waveform=waveform,
                 freq=freq,
                 duration=dur,
-                amplitude=0.85,
-                attack=0.003,
-                release=min(0.018, dur * 0.35),
+                amp=0.82,
+                attack=0.005,
+                release=min(0.022, dur * 0.32),
                 decay_curve=decay,
             )
             note_cache[key] = clip
         return clip
 
-    # Progresión de 8 compases en La menor: Am -> F -> C -> G -> Am -> F -> Dm -> E
+    # 16 compases en La menor:
+    # Sección A (0..7): Am -> F -> C -> G | Am -> F -> Dm -> E
+    # Sección B (8..15): Am -> G -> F -> E | F -> G -> Am -> E
+    # (Bajo en A1..E2 [55..110 Hz], arpegios en A3..E4 [174..392 Hz])
     progression: list[tuple[float, tuple[float, float, float, float]]] = [
-        (110.00, (440.00, 523.25, 659.25, 880.00)),   # Am (A2 + A4-C5-E5-A5)
-        (87.31,  (349.23, 440.00, 523.25, 698.46)),   # F  (F2 + F4-A4-C5-F5)
-        (130.81, (392.00, 523.25, 659.25, 783.99)),   # C  (C3 + G4-C5-E5-G5)
-        (98.00,  (392.00, 493.88, 587.33, 783.99)),   # G  (G2 + G4-B4-D5-G5)
-        (110.00, (440.00, 523.25, 659.25, 880.00)),   # Am
-        (87.31,  (349.23, 440.00, 523.25, 698.46)),   # F
-        (146.83, (440.00, 587.33, 698.46, 880.00)),   # Dm (D3 + A4-D5-F5-A5)
-        (164.81, (392.00, 493.88, 659.25, 830.61)),   # E7 (E3 + G#5 tension)
+        # Sección A
+        (55.00, (220.00, 261.63, 329.63, 392.00)),   # 0: Am
+        (87.31, (174.61, 220.00, 261.63, 329.63)),   # 1: F
+        (65.41, (196.00, 261.63, 329.63, 392.00)),   # 2: C
+        (98.00, (196.00, 246.94, 293.66, 392.00)),   # 3: G
+        (55.00, (220.00, 261.63, 329.63, 440.00)),   # 4: Am
+        (87.31, (174.61, 220.00, 261.63, 349.23)),   # 5: F
+        (73.42, (220.00, 293.66, 349.23, 440.00)),   # 6: Dm
+        (82.41, (196.00, 246.94, 329.63, 415.30)),   # 7: E
+        # Sección B (variación armónica oscura y envolvente)
+        (55.00, (220.00, 261.63, 329.63, 440.00)),   # 8: Am
+        (98.00, (196.00, 246.94, 293.66, 392.00)),   # 9: G
+        (87.31, (174.61, 220.00, 261.63, 349.23)),   # 10: F
+        (82.41, (164.81, 246.94, 329.63, 415.30)),   # 11: E
+        (87.31, (174.61, 220.00, 261.63, 349.23)),   # 12: F
+        (98.00, (196.00, 246.94, 293.66, 392.00)),   # 13: G
+        (55.00, (220.00, 261.63, 329.63, 440.00)),   # 14: Am
+        (82.41, (196.00, 246.94, 329.63, 415.30)),   # 15: E7 turnaround
     ]
 
-    # Motivos melódicos arcade por compás (índice de semicorchea -> frecuencia Hz)
+    # Motivos melódicos una octava más bajos (A3..G4, ~220..440 Hz), Sección A y Sección B
     lead_patterns: list[dict[int, tuple[float, float]]] = [
-        {0: (659.25, 1.8), 3: (659.25, 1.2), 6: (783.99, 1.8), 8: (880.00, 2.2), 12: (783.99, 1.6), 14: (659.25, 1.6)},
-        {0: (698.46, 2.0), 4: (659.25, 1.8), 8: (523.25, 2.2), 12: (587.33, 1.6), 14: (659.25, 1.6)},
-        {0: (783.99, 2.0), 3: (659.25, 1.5), 6: (523.25, 1.8), 8: (659.25, 2.0), 12: (783.99, 2.8)},
-        {0: (783.99, 1.8), 4: (698.46, 1.6), 8: (659.25, 1.8), 11: (587.33, 1.5), 14: (493.88, 1.8)},
-        {0: (880.00, 1.8), 3: (880.00, 1.4), 6: (987.77, 1.8), 8: (1046.50, 2.4), 12: (987.77, 1.6), 14: (880.00, 1.6)},
-        {0: (880.00, 1.8), 4: (783.99, 1.8), 8: (698.46, 2.0), 12: (659.25, 1.6), 14: (587.33, 1.6)},
-        {0: (587.33, 1.8), 3: (698.46, 1.5), 6: (880.00, 2.0), 10: (783.99, 1.8), 12: (698.46, 2.6)},
-        {0: (659.25, 2.0), 4: (830.61, 2.0), 8: (987.77, 2.2), 12: (830.61, 1.5), 14: (659.25, 1.6)},
+        # Sección A (bars 0..7)
+        {0: (329.63, 2.2), 4: (261.63, 1.8), 8: (392.00, 2.4), 12: (329.63, 2.2)},
+        {0: (349.23, 2.2), 4: (329.63, 1.8), 8: (261.63, 2.4), 12: (293.66, 1.8), 14: (329.63, 1.8)},
+        {0: (392.00, 2.4), 4: (329.63, 1.8), 8: (261.63, 2.0), 12: (329.63, 2.6)},
+        {0: (392.00, 2.0), 4: (349.23, 1.8), 8: (329.63, 2.0), 12: (293.66, 1.8), 14: (246.94, 1.8)},
+        {0: (440.00, 2.2), 4: (392.00, 1.6), 6: (329.63, 1.8), 8: (440.00, 2.4), 12: (392.00, 2.2)},
+        {0: (349.23, 2.2), 4: (329.63, 1.8), 8: (293.66, 2.0), 12: (261.63, 2.2)},
+        {0: (293.66, 2.0), 4: (349.23, 1.8), 8: (440.00, 2.4), 12: (349.23, 2.2)},
+        {0: (329.63, 2.4), 4: (415.30, 2.2), 8: (392.00, 1.8), 12: (329.63, 2.2)},
+        # Sección B (bars 8..15 — respuesta sincopada más intensa)
+        {0: (440.00, 1.8), 3: (392.00, 1.5), 6: (329.63, 1.8), 8: (261.63, 2.2), 12: (329.63, 2.0)},
+        {0: (392.00, 1.8), 3: (349.23, 1.5), 6: (293.66, 1.8), 8: (246.94, 2.2), 12: (293.66, 2.0)},
+        {0: (349.23, 2.0), 4: (293.66, 1.6), 6: (261.63, 1.8), 8: (220.00, 2.4), 12: (261.63, 1.8), 14: (293.66, 1.6)},
+        {0: (329.63, 2.2), 4: (246.94, 1.8), 8: (329.63, 2.0), 12: (415.30, 2.4)},
+        {0: (349.23, 1.8), 3: (392.00, 1.6), 6: (440.00, 2.0), 10: (349.23, 2.0), 12: (329.63, 2.0)},
+        {0: (392.00, 1.8), 3: (440.00, 1.6), 6: (392.00, 1.8), 8: (349.23, 2.0), 12: (293.66, 2.0)},
+        {0: (329.63, 2.2), 4: (261.63, 1.6), 6: (220.00, 1.8), 8: (329.63, 2.4), 12: (392.00, 2.0)},
+        {0: (415.30, 2.0), 4: (329.63, 1.8), 8: (293.66, 1.6), 10: (246.94, 1.6), 12: (329.63, 2.4)},
     ]
 
-    arp_order = (0, 1, 2, 3, 2, 1, 3, 2, 0, 2, 1, 3, 2, 3, 1, 2)
+    arp_order_a = (0, 2, 1, 3, 2, 1, 3, 2)  # Corcheas suaves en Sección A
+    arp_order_b = (0, 1, 2, 3, 2, 3, 1, 2)  # Patrón variado en Sección B
+
+    # Inicializar buf directamente concatenando los 16 compases de batería (velocidad C)
+    buf: list[float] = []
+    for bar_idx in range(bars):
+        is_section_b = bar_idx >= 8
+        is_fill = bar_idx in (7, bars - 1)
+        buf.extend(drum_bar_fill if is_fill else (drum_bar_b if is_section_b else drum_bar_a))
 
     for bar_idx in range(bars):
+        bar_start = bar_idx * bar_samples
+        is_section_b = bar_idx >= 8
+
         bass_root, arp_notes = progression[bar_idx % len(progression)]
         lead_bar = lead_patterns[bar_idx % len(lead_patterns)]
-        is_last_bar = bar_idx == bars - 1
+        arp_order = arp_order_b if is_section_b else arp_order_a
 
-        for s in range(steps_per_bar):
-            step_idx = bar_idx * steps_per_bar + s
-            pos = step_idx * step_samples
+        # 1. Bajo pulsante en corcheas (8th notes: pasos 0, 2, 4, 6, 8, 10, 12, 14)
+        for eig in range(8):
+            s = eig * 2
+            pos = bar_start + s * step_samples
+            # Alternancia de octava en contratiempos para pulso darksynth hipnótico
+            b_freq = bass_root * (2.0 if (eig % 2 == 1) else 1.0)
+            bass_tri = _get_note("triangle", b_freq, 1.75, decay=1.45)
+            bass_sq = _get_note("soft_square", b_freq, 1.55, decay=1.85)
+            _stamp(buf, bass_tri, pos, 0.34)
+            _stamp(buf, bass_sq, pos, 0.22)
 
-            # 1. Batería frenética (bombo en pulso + síncopa, caja en 4 y 12, hi-hat en semicorcheas)
-            if s in (0, 6, 8, 10) or (is_last_bar and s == 14):
-                _stamp(kick, pos, 0.56)
-            if s in (4, 12) or (is_last_bar and s in (13, 15)):
-                _stamp(snare, pos, 0.34 if s in (4, 12) else 0.24)
-            if s % 2 == 0:
-                _stamp(hihat_open if s in (2, 10) else hihat_closed, pos, 0.14 if s in (2, 10) else 0.11)
-            else:
-                _stamp(hihat_closed, pos, 0.065)
+            # 2. Arpegio cálido en corcheas (una octava más grave que antes)
+            arp_freq = arp_notes[arp_order[eig]]
+            arp_tri = _get_note("triangle", arp_freq, 1.45, decay=1.95)
+            _stamp(buf, arp_tri, pos, 0.16 if is_section_b else 0.13)
 
-            # 2. Bajo pulsante en octavas (16th-note driving bass)
-            bass_freq = bass_root * (2.0 if (s % 4 in (2, 3)) else 1.0)
-            bass_sq = _get_note("square", bass_freq, 0.88, decay=1.7)
-            bass_tri = _get_note("triangle", bass_root, 0.92, decay=1.4)
-            _stamp(bass_sq, pos, 0.22)
-            _stamp(bass_tri, pos, 0.24)
+        # 3. Melodía principal suave (triángulo + cuadrada suavizada, envolvente corta)
+        for s, (lead_freq, dur_s) in lead_bar.items():
+            pos = bar_start + s * step_samples
+            lead_tri = _get_note("triangle", lead_freq, dur_s, decay=1.55)
+            lead_sq = _get_note("soft_square", lead_freq, dur_s * 0.9, decay=1.85)
+            _stamp(buf, lead_tri, pos, 0.22)
+            _stamp(buf, lead_sq, pos, 0.14)
 
-            # 3. Arpegio rápido estilo arcade
-            arp_freq = arp_notes[arp_order[s]]
-            arp_clip = _get_note("triangle", arp_freq, 0.85, decay=1.85)
-            _stamp(arp_clip, pos, 0.17)
-
-            # 4. Melodía lead brillante (square + toque triangular)
-            if s in lead_bar:
-                lead_freq, dur_s = lead_bar[s]
-                lead_sq = _get_note("square", lead_freq, dur_s, decay=1.35)
-                lead_tri = _get_note("triangle", lead_freq, dur_s, decay=1.25)
-                _stamp(lead_sq, pos, 0.16)
-                _stamp(lead_tri, pos, 0.14)
-
-    # Normalización limpia a PCM 16 bits
-    peak = max((abs(v) for v in buf), default=1.0)
-    norm = 0.90 / peak if peak > 0.90 else 1.0
-    pcm = array.array("h")
-    for val in buf:
-        clamped = max(-1.0, min(1.0, val * norm))
-        pcm.append(int(clamped * 32767))
+    # Normalización + upsample lineal 2x (22.05 kHz -> 44.1 kHz) a PCM 16 bits sin llamadas redundantes
+    peak = max(max(buf), -min(buf), 1e-6)
+    scale = (0.88 / peak if peak > 0.88 else 1.0) * 32767.0
+    half_scale = scale * 0.5
+    pcm = array.array("h", [0]) * (total_samples * 2)
+    buf_next = buf[1:] + [buf[0]]
+    pcm[0::2] = array.array("h", (int(v * scale) for v in buf))
+    pcm[1::2] = array.array("h", (int((a + b) * half_scale) for a, b in zip(buf, buf_next)))
     return pcm
 
 
@@ -395,6 +584,7 @@ class SoundManager:
         self.min_repeat_interval: float = MIN_REPEAT_INTERVAL
         self.sounds: dict[str, pygame.mixer.Sound] = {}
         self._procedural_music: dict[str, pygame.mixer.Sound] = {}
+        self._music_gen_thread: threading.Thread | None = None
         self._music_channel: pygame.mixer.Channel | None = None
         self._using_procedural_music: bool = False
         self._base_volumes: dict[str, float] = {}
@@ -739,6 +929,95 @@ class SoundManager:
             0.29,
         )
 
+        # --- Power-up Sobrecarga Prismática: barrido eléctrico ascendente ---
+        self._register(
+            "overcharge_pickup",
+            mix_to_pcm16([
+                (generate_sweep("square", 330.0, 1320.0, 0.24, 0.72, attack=0.004, release=0.045, decay_curve=1.25, mod_rate=34.0, mod_depth=0.35), 0.62, 0),
+                (generate_arpeggio((659.25, 987.77, 1318.51, 1975.53), "sine", 0.085, step_duration=0.045, amplitude=0.84, attack=0.002, release=0.025, decay_curve=1.5), 0.72, 0),
+            ]),
+            0.33,
+        )
+
+        # --- Power-up Pulso Blanco: onda expansiva prismática 360° ---
+        self._register(
+            "white_pulse",
+            mix_to_pcm16([
+                (generate_sweep("sine", 160.0, 48.0, 0.34, 0.90, attack=0.003, release=0.07, decay_curve=1.5), 0.74, 0),
+                (generate_chord((523.25, 783.99, 1046.50, 1567.98), "triangle", 0.48, 0.86, attack=0.008, release=0.12, decay_curve=1.4), 0.72, int(SAMPLE_RATE * 0.02)),
+                (generate_sweep("sine", 880.0, 1760.0, 0.36, 0.58, attack=0.01, release=0.08, decay_curve=1.5), 0.45, int(SAMPLE_RATE * 0.02)),
+                (generate_tone("noise", 0.0, 0.22, 0.55, attack=0.003, release=0.06, decay_curve=2.1, seed=173), 0.32, 0),
+            ]),
+            0.37,
+        )
+
+        # --- Escalada de Combo (x2 / x3 / x4): campanilla ascendente rápida ---
+        self._register(
+            "combo_up",
+            mix_to_pcm16([
+                (generate_arpeggio((587.33, 880.00, 1174.66), "triangle", 0.075, step_duration=0.042, amplitude=0.82, attack=0.002, release=0.02, decay_curve=1.6), 0.75, 0),
+                (generate_tone("sine", 1174.66, 0.14, 0.55, attack=0.003, release=0.04, decay_curve=1.7), 0.42, int(SAMPLE_RATE * 0.08)),
+            ]),
+            0.26,
+        )
+
+        # --- Punto de giro al 50% de Ronda 1: pulso sonoro grave y tenso ---
+        self._register(
+            "rumor_surge",
+            mix_to_pcm16([
+                (generate_sweep("sine", 92.0, 38.0, 0.78, 0.96, attack=0.018, release=0.16, decay_curve=1.15, mod_rate=10.0, mod_depth=0.22), 0.88, 0),
+                (generate_sweep("triangle", 138.59, 65.41, 0.72, 0.72, attack=0.02, release=0.15, decay_curve=1.25), 0.58, 0),
+                (generate_chord((110.0, 155.56, 207.65), "triangle", 0.58, 0.48, attack=0.04, release=0.16, decay_curve=1.4), 0.40, int(SAMPLE_RATE * 0.05)),
+                (generate_tone("noise", 0.0, 0.48, 0.42, attack=0.03, release=0.14, decay_curve=1.6, seed=191), 0.25, 0),
+            ]),
+            0.40,
+        )
+
+        # --- Jefe Final: Furia Intangible (desmaterialización sombría) ---
+        self._register(
+            "boss_intangible",
+            mix_to_pcm16([
+                (generate_sweep("sine", 340.0, 96.0, 0.36, 0.84, attack=0.012, release=0.08, decay_curve=1.2, mod_rate=24.0, mod_depth=0.45), 0.75, 0),
+                (generate_sweep("triangle", 620.0, 180.0, 0.32, 0.58, attack=0.01, release=0.07, decay_curve=1.35), 0.50, 0),
+                (generate_tone("noise", 0.0, 0.30, 0.56, attack=0.01, release=0.08, decay_curve=1.7, mod_rate=18.0, mod_depth=0.4, seed=211), 0.42, 0),
+            ]),
+            0.34,
+        )
+
+        # --- Jefe Final: Embestida rápida durante Furia Intangible ---
+        self._register(
+            "boss_dash",
+            mix_to_pcm16([
+                (generate_sweep("square", 240.0, 76.0, 0.22, 0.76, attack=0.004, release=0.045, decay_curve=1.4), 0.65, 0),
+                (generate_sweep("triangle", 460.0, 145.0, 0.20, 0.68, attack=0.004, release=0.04, decay_curve=1.5), 0.55, 0),
+                (generate_tone("noise", 0.0, 0.19, 0.72, attack=0.003, release=0.05, decay_curve=1.8, seed=227), 0.50, 0),
+            ]),
+            0.34,
+        )
+
+        # --- Jefe Final: Destello RGB en la secuencia de derrota ---
+        self._register(
+            "boss_death_flash",
+            mix_to_pcm16([
+                (generate_sweep("sine", 260.0, 740.0, 0.22, 0.84, attack=0.004, release=0.045, decay_curve=1.35), 0.72, 0),
+                (generate_chord((440.0, 659.25, 880.0), "triangle", 0.24, 0.76, attack=0.005, release=0.055, decay_curve=1.5), 0.62, 0),
+                (generate_tone("noise", 0.0, 0.12, 0.58, attack=0.002, release=0.03, decay_curve=2.0, seed=239), 0.36, 0),
+            ]),
+            0.35,
+        )
+
+        # --- Jefe Final: Desintegración final en luz blanca ---
+        self._register(
+            "boss_disintegrate",
+            mix_to_pcm16([
+                (generate_sweep("sine", 140.0, 32.0, 0.72, 0.96, attack=0.004, release=0.16, decay_curve=1.25), 0.86, 0),
+                (generate_tone("noise", 0.0, 0.68, 0.84, attack=0.003, release=0.18, decay_curve=1.65, mod_rate=16.0, mod_depth=0.25, seed=251), 0.58, 0),
+                (generate_chord((523.25, 659.25, 783.99, 1046.50, 1567.98), "triangle", 0.85, 0.88, attack=0.015, release=0.22, decay_curve=1.35), 0.76, int(SAMPLE_RATE * 0.04)),
+                (generate_sweep("sine", 523.25, 2093.0, 0.78, 0.60, attack=0.02, release=0.18, decay_curve=1.3), 0.48, int(SAMPLE_RATE * 0.06)),
+            ]),
+            0.42,
+        )
+
         # --- Fin de partida: Victoria (arpegio ascendente) y Derrota (arpegio descendente) ---
         self._register(
             "victory",
@@ -759,9 +1038,20 @@ class SoundManager:
         )
 
     def _pregenerate_music(self) -> None:
-        """Pregenera pistas musicales procedurales de respaldo (Ronda 1 arcade frenética)."""
-        loop_pcm = generate_arcade_action_loop(bpm=152.0, bars=8)
-        self._procedural_music["ronda1_action"] = pygame.mixer.Sound(buffer=loop_pcm)
+        """Pregenera la pista darksynth de respaldo en segundo plano sin bloquear el arranque."""
+        if self._resolve_music_path("ronda1_action") is not None:
+            return
+
+        def _worker() -> None:
+            try:
+                loop_pcm = generate_arcade_action_loop(bpm=144.0, bars=16)
+                if pygame.mixer.get_init():
+                    self._procedural_music["ronda1_action"] = pygame.mixer.Sound(buffer=loop_pcm)
+            except pygame.error:
+                pass
+
+        self._music_gen_thread = threading.Thread(target=_worker, name="ronda1-music-synth", daemon=True)
+        self._music_gen_thread.start()
 
     def _resolve_music_path(self, track_name: str) -> Path | None:
         """Busca `<track_name>.ogg`, `.mp3` o `.wav` en `assets/music/`."""
@@ -836,6 +1126,8 @@ class SoundManager:
                 return False
 
         # 2. Respaldo procedural arcade frenético (p.ej. ronda1_action)
+        if track_name == "ronda1_action" and self._music_gen_thread is not None and self._music_gen_thread.is_alive():
+            self._music_gen_thread.join(timeout=3.0)
         proc_sound = self._procedural_music.get(track_name)
         if proc_sound is not None and self._music_channel is not None:
             try:

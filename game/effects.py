@@ -70,6 +70,91 @@ class Particle:
         surface.blit(glow, (sx - r - 1, sy - r - 1))
 
 
+class SpriteParticle:
+    """Partícula animada pixel art (ej. frames pre-escalados de dust_particles_01.png)."""
+
+    def __init__(
+        self,
+        x: float,
+        y: float,
+        vx: float,
+        vy: float,
+        frames: list[pygame.Surface],
+        lifetime: float = 0.34,
+        drag: float = 4.2,
+    ) -> None:
+        self.x = x
+        self.y = y
+        self.vx = vx
+        self.vy = vy
+        self.frames = frames
+        self.lifetime = max(0.05, lifetime)
+        self.max_lifetime = self.lifetime
+        self.drag = drag
+
+    @property
+    def alive(self) -> bool:
+        return self.lifetime > 0.0 and len(self.frames) > 0
+
+    def update(self, dt: float) -> None:
+        self.lifetime -= dt
+        if self.lifetime <= 0.0:
+            return
+        damping = max(0.0, 1.0 - self.drag * dt)
+        self.vx *= damping
+        self.vy *= damping
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+
+    def draw(
+        self,
+        surface: pygame.Surface,
+        cam_offset: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        if not self.alive:
+            return
+        progress = 1.0 - max(0.0, min(1.0, self.lifetime / self.max_lifetime))
+        idx = min(len(self.frames) - 1, int(progress * len(self.frames)))
+        frame = self.frames[idx]
+        fw, fh = frame.get_size()
+        sx = int(self.x - cam_offset[0]) - fw // 2
+        sy = int(self.y - cam_offset[1]) - fh // 2
+        sw, sh = surface.get_size()
+        if sx + fw < 0 or sx > sw or sy + fh < 0 or sy > sh:
+            return
+        surface.blit(frame, (sx, sy))
+
+
+def spawn_dust_puff(
+    particles: list[object],
+    x: float,
+    y: float,
+    frames: list[pygame.Surface],
+    count: int = 4,
+    speed_range: tuple[float, float] = (35.0, 115.0),
+    lifetime_range: tuple[float, float] = (0.24, 0.42),
+    spread_radius: float = 10.0,
+) -> None:
+    """Genera nubes animadas de polvo pixel art usando frames ya cacheados."""
+    if not frames:
+        return
+    for _ in range(count):
+        ang = random.uniform(0.0, math.tau)
+        spd = random.uniform(*speed_range)
+        ox = math.cos(ang) * random.uniform(0.0, spread_radius)
+        oy = math.sin(ang) * random.uniform(0.0, spread_radius)
+        particles.append(
+            SpriteParticle(
+                x + ox,
+                y + oy,
+                math.cos(ang) * spd,
+                math.sin(ang) * spd,
+                frames=frames,
+                lifetime=random.uniform(*lifetime_range),
+            )
+        )
+
+
 class Shockwave:
     def __init__(
         self,

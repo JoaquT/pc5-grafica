@@ -28,12 +28,17 @@ from game.settings import (
     COLOR_TEXT_PRIMARY,
     COLOR_VICTORY,
     COLOR_WARNING,
+    COMBO_DECAY_TIME,
     DAMAGE_VIGNETTE_DURATION,
     HUD_HEIGHT,
     MAX_GAME_TIME,
     MINIMAP_HEIGHT,
     MINIMAP_WIDTH,
     NIGHT_TINT_COLOR,
+    PLAYER_MAX_HP,
+    RANK_A_THRESHOLD,
+    RANK_B_THRESHOLD,
+    RANK_S_THRESHOLD,
     ROUND1_TARGET_SCORE,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
@@ -84,10 +89,45 @@ def draw_heart(
         pygame.draw.circle(surface, (255, 206, 216), (left_c[0] - 2, left_c[1] - 2), max(1, r // 3))
 
 
+def compute_victory_rank(
+    player_hp: int,
+    time_remaining: float,
+    score: int,
+    max_combo_mult: int,
+    max_combo_kills: int = 0,
+) -> tuple[str, float, str]:
+    """Calcula el Rango Final Arcade (S/A/B/C) combinando vidas, tiempo, puntaje y combo máximo.
+
+    Puntuación compuesta (0..100):
+    - Vidas restantes: hasta 30 pts (7.5 pts por corazón).
+    - Tiempo restante: hasta 30 pts (30 pts si sobran >= 02:20).
+    - Puntaje Ronda 1: hasta 20 pts (16 pts por meta + hasta 4 pts por excedente).
+    - Combo máximo: hasta 20 pts (x1=2, x2=8, x3=14, x4=18 + hasta 2 pts extra por racha > 13).
+    """
+    hp_pts = max(0.0, min(30.0, (player_hp / float(max(1, PLAYER_MAX_HP))) * 30.0))
+    time_pts = max(0.0, min(30.0, (max(0.0, time_remaining) / 140.0) * 30.0))
+    score_base = min(16.0, (max(0, score) / float(max(1, ROUND1_TARGET_SCORE))) * 16.0)
+    score_over = min(4.0, (max(0, score - ROUND1_TARGET_SCORE) / 300.0) * 4.0)
+    score_pts = score_base + score_over
+    combo_base = {1: 2.0, 2: 8.0, 3: 14.0, 4: 18.0}.get(max_combo_mult, 18.0 if max_combo_mult >= 4 else 2.0)
+    combo_bonus = min(2.0, max(0, max_combo_kills - 13) * 0.25)
+    combo_pts = combo_base + combo_bonus
+
+    total = max(0.0, min(100.0, hp_pts + time_pts + score_pts + combo_pts))
+    if total >= RANK_S_THRESHOLD:
+        return "S", total, "PRISMA SUPREMO"
+    if total >= RANK_A_THRESHOLD:
+        return "A", total, "MAESTRO DE LA LUZ"
+    if total >= RANK_B_THRESHOLD:
+        return "B", total, "CAZADOR PRISMÁTICO"
+    return "C", total, "SOBREVIVIENTE"
+
+
 class UIRenderer:
     def __init__(self) -> None:
         font_stack = "segoeui,arial,dejavusans"
         self.font_title = pygame.font.SysFont(font_stack, 50, bold=True)
+        self.font_rank = pygame.font.SysFont(font_stack, 84, bold=True)
         self.font_subtitle = pygame.font.SysFont(font_stack, 19, italic=True)
         self.font_heading = pygame.font.SysFont(font_stack, 22, bold=True)
         self.font_timer = pygame.font.SysFont("consolas,couriernew,monospace", 27, bold=True)
@@ -553,6 +593,10 @@ class UIRenderer:
         sfx_enabled: bool = True,
         sfx_muted: bool = False,
         sfx_hovered: bool = False,
+        combo_kills: int = 0,
+        combo_mult: int = 1,
+        combo_timer: float = 0.0,
+        combo_max_time: float = COMBO_DECAY_TIME,
     ) -> None:
         hud_rect = pygame.Rect(0, 0, SCREEN_WIDTH, HUD_HEIGHT)
         pygame.draw.rect(surface, COLOR_HUD_BG, hud_rect)
@@ -631,8 +675,21 @@ class UIRenderer:
             phase_surf = self.font_small.render(phase_name, True, header_col)
             surface.blit(phase_surf, phase_surf.get_rect(center=(cx, 48)))
 
-        # Derecha: selector RGB
-        if player.is_overheated:
+        # Derecha: selector RGB (+ indicador de Combo en Ronda 1)
+        if round_num == 1:
+            self._draw_combo_widget(
+                surface,
+                combo_kills=combo_kills,
+                combo_mult=combo_mult,
+                combo_timer=combo_timer,
+                combo_max_time=combo_max_time,
+                elapsed_time=elapsed_time,
+            )
+
+        if player.is_overcharged:
+            oc_col = (92, 250, 255) if int(elapsed_time * 12) % 2 == 0 else COLOR_PURE_WHITE
+            selector_label = self.font_tiny.render("SOBRECARGA · ∞ ENERGÍA", True, oc_col)
+        elif player.is_overheated:
             lbl_col = COLOR_DANGER if int(elapsed_time * 12) % 2 == 0 else COLOR_WARNING
             selector_label = self.font_tiny.render("PRISMA SOBRECALENTADO", True, lbl_col)
         else:
@@ -670,25 +727,80 @@ class UIRenderer:
             )
             surface.blit(txt, txt.get_rect(midleft=(bx + 26, box_y + box_h // 2)))
 
-        # Indicador de Modo Arcoíris activo justo debajo del HUD superior
+        # Indicadores de Power-ups activos justo debajo del HUD superior
+        active_bar_y = HUD_HEIGHT + 12
         if player.is_rainbow:
-            self._draw_rainbow_bar(surface, player, elapsed_time)
+            self._draw_rainbow_bar(surface, player, elapsed_time, y=active_bar_y)
+            active_bar_y += 44
+        if player.is_overcharged:
+            self._draw_overcharge_bar(surface, player, elapsed_time, y=active_bar_y)
 
         if boss is not None and boss.alive:
-            self._draw_boss_bar(surface, boss)
+            self._draw_boss_bar(surface, boss, elapsed_time)
 
         self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def _draw_combo_widget(
+        self,
+        surface: pygame.Surface,
+        combo_kills: int,
+        combo_mult: int,
+        combo_timer: float,
+        combo_max_time: float,
+        elapsed_time: float,
+    ) -> None:
+        rect = pygame.Rect(806, 9, 206, 50)
+        ratio = max(0.0, min(1.0, combo_timer / max(0.01, combo_max_time))) if combo_kills > 0 else 0.0
+
+        if combo_mult >= 4:
+            accent = hsv_color((elapsed_time * 1.4) % 1.0, 0.85, 1.0)
+            bg_col = (28, 16, 36)
+        elif combo_mult == 3:
+            accent = (255, 218, 76)
+            bg_col = (28, 24, 14)
+        elif combo_mult == 2:
+            accent = (88, 242, 198)
+            bg_col = (14, 28, 26)
+        else:
+            accent = (96, 138, 130)
+            bg_col = (13, 22, 22)
+
+        border_w = 2 if combo_mult >= 2 else 1
+        pygame.draw.rect(surface, bg_col, rect, border_radius=9)
+        pygame.draw.rect(surface, accent, rect, border_w, border_radius=9)
+
+        # Insignia llamativa del multiplicador (x1..x4)
+        mult_col = COLOR_PURE_WHITE if (combo_mult >= 4 and int(elapsed_time * 10) % 2 == 0) else accent
+        mult_txt = self.font_heading.render(f"x{combo_mult}", True, mult_col)
+        surface.blit(mult_txt, mult_txt.get_rect(midleft=(rect.x + 12, rect.y + 19)))
+
+        # Racha y etiqueta COMBO
+        lbl_str = f"COMBO · {combo_kills} bajas" if combo_kills != 1 else "COMBO · 1 baja"
+        lbl_col = COLOR_TEXT_PRIMARY if combo_mult >= 2 else COLOR_TEXT_MUTED
+        lbl_surf = self.font_tiny.render(lbl_str, True, lbl_col)
+        surface.blit(lbl_surf, lbl_surf.get_rect(midleft=(rect.x + 54, rect.y + 19)))
+
+        # Barra de tiempo de decaimiento (5.5 s)
+        bar_x = rect.x + 12
+        bar_y = rect.bottom - 11
+        bar_w = rect.w - 24
+        bar_h = 5
+        pygame.draw.rect(surface, (20, 26, 32), (bar_x, bar_y, bar_w, bar_h), border_radius=3)
+        fill_w = int(bar_w * ratio)
+        if fill_w > 0:
+            bar_col = COLOR_DANGER if (combo_timer < 1.3 and int(elapsed_time * 12) % 2 == 0) else accent
+            pygame.draw.rect(surface, bar_col, (bar_x, bar_y, fill_w, bar_h), border_radius=3)
 
     def _draw_rainbow_bar(
         self,
         surface: pygame.Surface,
         player: Player,
         elapsed_time: float,
+        y: int = HUD_HEIGHT + 12,
     ) -> None:
         bar_w = 306
         bar_h = 10
         cx = SCREEN_WIDTH // 2
-        y = HUD_HEIGHT + 12
         has_shield = player.is_rainbow_invulnerable
 
         panel = pygame.Surface((bar_w + 28, 38), pygame.SRCALPHA)
@@ -730,21 +842,61 @@ class UIRenderer:
 
         pygame.draw.rect(surface, border_col, (bx, by, bar_w, bar_h), 1, border_radius=5)
 
-    def _draw_boss_bar(self, surface: pygame.Surface, boss: Boss) -> None:
-        bar_w = 420
+    def _draw_overcharge_bar(
+        self,
+        surface: pygame.Surface,
+        player: Player,
+        elapsed_time: float,
+        y: int = HUD_HEIGHT + 12,
+    ) -> None:
+        bar_w = 306
+        bar_h = 10
+        cx = SCREEN_WIDTH // 2
+        pulse = 0.5 + 0.5 * math.sin(elapsed_time * 12.0)
+        border_col = (int(68 + 90 * pulse), 246, 255)
+
+        panel = pygame.Surface((bar_w + 28, 38), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (10, 20, 26, 218), panel.get_rect(), border_radius=9)
+        pygame.draw.rect(panel, (*border_col, 240), panel.get_rect(), 2, border_radius=9)
+        surface.blit(panel, (cx - bar_w // 2 - 14, y - 4))
+
+        lbl_str = f"SOBRECARGA PRISMÁTICA · ∞ ENERGÍA +25% VEL  ·  {player.overcharge_timer:.1f}s"
+        lbl = self.font_tiny.render(lbl_str, True, (185, 252, 255))
+        surface.blit(lbl, lbl.get_rect(midtop=(cx, y - 1)))
+
+        bx = cx - bar_w // 2
+        by = y + 17
+        pygame.draw.rect(surface, (18, 28, 38), (bx, by, bar_w, bar_h), border_radius=5)
+        fill_w = int(bar_w * player.overcharge_ratio)
+        if fill_w > 2:
+            pygame.draw.rect(surface, (52, 236, 255), (bx, by, fill_w, bar_h), border_radius=4)
+            pygame.draw.rect(surface, COLOR_PURE_WHITE, (bx, by + 1, fill_w, 3), border_radius=2)
+        pygame.draw.rect(surface, border_col, (bx, by, bar_w, bar_h), 1, border_radius=5)
+
+    def _draw_boss_bar(self, surface: pygame.Surface, boss: Boss, elapsed_time: float = 0.0) -> None:
+        bar_w = 456
         bar_h = 18
         bar_x = (SCREEN_WIDTH - bar_w) // 2
         bar_y = SCREEN_HEIGHT - 58
 
         panel = pygame.Surface((bar_w + 30, 58), pygame.SRCALPHA)
-        border_col = (230, 75, 130, 235) if boss.enraged else (96, 152, 140, 225)
+        if boss.is_intangible:
+            border_col = (210, 95, 255, 240)
+        elif boss.enraged:
+            border_col = (230, 75, 130, 235)
+        else:
+            border_col = (96, 152, 140, 225)
         pygame.draw.rect(panel, (10, 18, 18, 220), panel.get_rect(), border_radius=10)
         pygame.draw.rect(panel, border_col, panel.get_rect(), 1, border_radius=10)
         surface.blit(panel, (bar_x - 15, bar_y - 23))
 
         if boss.in_illusion_phase:
-            title_str = f"LOS 3 TIGRES · Un color en cada uno  ({boss.hp}/{boss.max_hp})"
+            stage_tag = " II" if boss.illusion_stage >= 2 else ""
+            title_str = f"LOS 3 TIGRES{stage_tag} · Un color en cada uno  ({boss.hp}/{boss.max_hp})"
             title_col = (255, 215, 110)
+        elif boss.is_intangible:
+            title_str = f"FURIA INTANGIBLE · ¡ESQUIVA! {boss.intangible_timer:.1f}s  ({boss.hp}/{boss.max_hp})"
+            title_col = (235, 155, 255)
         else:
             seq_str = " → ".join(CHANNEL_LABELS[ch] for ch in boss.required_sequence)
             if boss.enraged:
@@ -757,15 +909,23 @@ class UIRenderer:
         title = self.font_small.render(title_str, True, title_col)
         surface.blit(title, title.get_rect(midtop=(SCREEN_WIDTH // 2, bar_y - 20)))
 
-        gap = 6
-        seg_w = (bar_w - gap * (boss.max_hp - 1)) // boss.max_hp
+        gap = 5
+        seg_w = (bar_w - gap * (boss.max_hp - 1)) // max(1, boss.max_hp)
+        total_segs_w = seg_w * boss.max_hp + gap * (boss.max_hp - 1)
+        seg_start_x = (SCREEN_WIDTH - total_segs_w) // 2
         for i in range(boss.max_hp):
-            sx = bar_x + i * (seg_w + gap)
+            sx = seg_start_x + i * (seg_w + gap)
             seg_rect = pygame.Rect(sx, bar_y + 2, seg_w, bar_h - 4)
             if i < boss.hp:
-                fill_col = (210, 60, 145) if boss.flash_timer <= 0.0 else COLOR_PURE_WHITE
-                if boss.enraged and boss.flash_timer <= 0.0:
+                if boss.flash_timer > 0.0:
+                    fill_col = COLOR_PURE_WHITE
+                elif boss.is_intangible:
+                    p = 0.5 + 0.5 * math.sin(elapsed_time * 12.0 + i * 0.4)
+                    fill_col = (int(115 + 55 * p), 38, int(175 + 55 * p))
+                elif boss.enraged:
                     fill_col = (235, 52, 96)
+                else:
+                    fill_col = (210, 60, 145)
                 pygame.draw.rect(surface, fill_col, seg_rect, border_radius=4)
                 pygame.draw.rect(surface, (255, 195, 230), seg_rect, 1, border_radius=4)
             else:
@@ -879,12 +1039,12 @@ class UIRenderer:
             p1 = (int(px + ax * 4.2), int(py + ay * 4.2))
             pygame.draw.line(panel, (124, 232, 228, 235), p0, p1, 2)
 
-        # Orbes Arcoíris en el suelo
+        # Orbes de Power-up en el suelo (Arcoíris, Sobrecarga Cian, Pulso Dorado)
         if rainbow_orbs:
-            orb_col = hsv_color((elapsed_time * 1.6) % 1.0, 0.92, 1.0)
             for orb in rainbow_orbs:
                 if not orb.alive:
                     continue
+                orb_col = orb.current_color(elapsed_time)
                 ox = int(orb.x * sx)
                 oy = int(orb.y * sy)
                 pygame.draw.circle(panel, (*orb_col, 255), (ox, oy), 3)
@@ -1052,19 +1212,14 @@ class UIRenderer:
                 accent_color=accents[idx % len(accents)],
             )
 
-        sub_hint = self.font_tiny.render(
-            f"2 Rondas · Alcanza {ROUND1_TARGET_SCORE} pts en Ronda 1 y enfrenta al Tigre de Sombras en Ronda 2",
-            True,
-            (148, 204, 192),
-        )
-        surface.blit(sub_hint, sub_hint.get_rect(center=(cx, SCREEN_HEIGHT - 86)))
+        
 
         hint = self.font_tiny.render(
             "WASD: Mover  ·  Espacio / Shift: Dash  ·  Enter o Clic: Elegir",
             True,
             COLOR_TEXT_MUTED,
         )
-        surface.blit(hint, hint.get_rect(center=(cx, SCREEN_HEIGHT - 54)))
+        surface.blit(hint, hint.get_rect(center=(cx, SCREEN_HEIGHT - 70)))
         self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
 
     def draw_instructions_screen(
@@ -1124,12 +1279,11 @@ class UIRenderer:
 
         rules_lines = [
             ("• Rojo empuja, Verde frena y Azul atraviesa y rebota en bordes.", COLOR_TEXT_PRIMARY),
-            ("• No repitas un color ya encendido o la sombra se abalanzará.", COLOR_DANGER),
-            (f"• Ronda 1: suma {ROUND1_TARGET_SCORE} pts ante sombras, Voces, Hell Knights (2 ciclos RGB) y Ecos Virales.", COLOR_VICTORY),
-            ("• Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores (¡1 tiro preciso los remata!).", (112, 250, 214)),
-            ("• El Orbe Arcoíris da 3 s de escudo invulnerable total y destruye enemigos al contacto.", (255, 228, 105)),
+            ("• No repitas un color ya encendido o la sombra se abalanzará (y romperá tu Combo).", COLOR_DANGER),
+            (f"• Ronda 1: alcanza {ROUND1_TARGET_SCORE} pts encadenando bajas con Combo (x1 a x4).", COLOR_VICTORY),
+            ("• Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores (¡1 tiro los remata!).", (112, 250, 214)),
+            ("• El Portador suelta 3 orbes: Arcoíris, Sobrecarga Prismática (∞ energía) o Pulso Blanco.", (255, 228, 105)),
             ("• Los espejos prismáticos mutan tus rayos y rebotan 1 vez balas enemigas.", (148, 232, 228)),
-            ("• Ronda 2: duelo 1v1 contra El Tigre de Sombras (esquiva púas, barreras e ilusiones).", COLOR_PURE_WHITE),
             ("• Usa Espacio/Shift (Dash) para cruzar charcos y muros. ¡Al pasar a Ronda 2 curas +1 vida!", COLOR_TEXT_MUTED),
         ]
         for i, (line, col) in enumerate(rules_lines):
@@ -1282,6 +1436,8 @@ class UIRenderer:
         player_hp: int,
         elapsed_time: float,
         score: int = 0,
+        max_combo_mult: int = 1,
+        max_combo_kills: int = 0,
         sfx_enabled: bool = True,
         sfx_muted: bool = False,
         sfx_hovered: bool = False,
@@ -1291,33 +1447,117 @@ class UIRenderer:
         surface.blit(overlay, (0, 0))
         self._draw_menu_fireflies(surface, elapsed_time, intensity=1.0 if victory else 0.55)
 
-        card = pygame.Rect(0, 0, 600, 360)
+        card_w = 720 if victory else 620
+        card_h = 406 if victory else 386
+        card = pygame.Rect(0, 0, card_w, card_h)
         card.center = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
         accent = COLOR_VICTORY if victory else COLOR_DANGER
         card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
         pygame.draw.rect(card_surf, (11, 20, 19, 244), card_surf.get_rect(), border_radius=16)
         pygame.draw.rect(card_surf, (*accent, 238), card_surf.get_rect(), 2, border_radius=16)
         surface.blit(card_surf, card.topleft)
-        pygame.draw.line(surface, (44, 76, 68), (card.x + 48, card.y + 124), (card.right - 48, card.y + 124), 1)
+        pygame.draw.line(surface, (44, 76, 68), (card.x + 42, card.y + 122), (card.right - 42, card.y + 122), 1)
 
         heading_txt = "¡Victoria!" if victory else "Derrota"
         heading = self.font_title.render(heading_txt, True, accent)
-        surface.blit(heading, heading.get_rect(center=(card.centerx, card.y + 54)))
+        surface.blit(heading, heading.get_rect(center=(card.centerx, card.y + 52)))
 
         sub_surf = self.font_body.render(reason, True, COLOR_TEXT_PRIMARY)
-        surface.blit(sub_surf, sub_surf.get_rect(center=(card.centerx, card.y + 102)))
+        surface.blit(sub_surf, sub_surf.get_rect(center=(card.centerx, card.y + 100)))
 
         time_used = MAX_GAME_TIME - max(0.0, time_remaining)
-        stats = [
-            f"Tiempo restante:  {format_timer(time_remaining, show_tenths=True)}   ·   Duración:  {format_timer(time_used, show_tenths=True)}",
-            f"Ronda alcanzada:  {phase_name}",
-            f"Puntaje Ronda 1:  {score} pts   ·   Sombras purificadas:  {purified_count}",
-            f"Vidas restantes:  {player_hp}/3",
-        ]
-        for i, line in enumerate(stats):
-            col = COLOR_PURE_WHITE if (victory and i == 0) else COLOR_TEXT_MUTED
-            s_txt = self.font_body.render(line, True, col)
-            surface.blit(s_txt, s_txt.get_rect(center=(card.centerx, card.y + 150 + i * 29)))
+        if victory:
+            # Columna izquierda: estadísticas detalladas
+            left_x = card.x + 44
+            stats_rows = [
+                ("Tiempo restante", f"{format_timer(time_remaining, show_tenths=True)}  (Duración: {format_timer(time_used, show_tenths=True)})", COLOR_PURE_WHITE),
+                ("Puntaje Ronda 1", f"{score} pts", (142, 238, 224)),
+                ("Sombras purificadas", f"{purified_count}", COLOR_TEXT_PRIMARY),
+                ("Combo máximo", f"x{max_combo_mult}  ({max_combo_kills} bajas en racha)", (255, 224, 108) if max_combo_mult >= 2 else COLOR_TEXT_MUTED),
+                ("Vidas restantes", f"{player_hp} / {PLAYER_MAX_HP}", COLOR_VICTORY if player_hp == PLAYER_MAX_HP else COLOR_TEXT_PRIMARY),
+            ]
+            for i, (k_txt, v_txt, v_col) in enumerate(stats_rows):
+                ry = card.y + 146 + i * 32
+                k_surf = self.font_small.render(f"{k_txt}:", True, COLOR_TEXT_MUTED)
+                v_surf = self.font_body.render(v_txt, True, v_col)
+                surface.blit(k_surf, (left_x, ry))
+                surface.blit(v_surf, (left_x + 158, ry - 1))
+
+            # Columna derecha: Medallón de Rango Final Arcade (S / A / B / C)
+            rank_letter, rank_rating, rank_title = compute_victory_rank(
+                player_hp=player_hp,
+                time_remaining=time_remaining,
+                score=score,
+                max_combo_mult=max_combo_mult,
+                max_combo_kills=max_combo_kills,
+            )
+            box = pygame.Rect(card.right - 222, card.y + 138, 178, 178)
+            box_surf = pygame.Surface((box.w, box.h), pygame.SRCALPHA)
+            if rank_letter == "S":
+                rainbow_col = hsv_color((elapsed_time * 0.9) % 1.0, 0.85, 1.0)
+                rank_col = (255, 226, 92) if int(elapsed_time * 6) % 2 == 0 else rainbow_col
+                border_col = rainbow_col
+                glow_col = (255, 214, 78)
+                bg_rgba = (30, 24, 14, 225)
+            elif rank_letter == "A":
+                rank_col = (72, 244, 255)
+                border_col = (64, 228, 255)
+                glow_col = (48, 215, 255)
+                bg_rgba = (12, 28, 34, 225)
+            elif rank_letter == "B":
+                rank_col = (98, 244, 156)
+                border_col = (84, 228, 144)
+                glow_col = (72, 212, 132)
+                bg_rgba = (12, 28, 22, 225)
+            else:
+                rank_col = COLOR_PURE_WHITE
+                border_col = (185, 198, 212)
+                glow_col = (175, 190, 210)
+                bg_rgba = (18, 24, 28, 220)
+
+            pygame.draw.rect(box_surf, bg_rgba, box_surf.get_rect(), border_radius=14)
+            pygame.draw.rect(box_surf, (*border_col, 240), box_surf.get_rect(), 2, border_radius=14)
+            # Halo radial interno detrás de la letra de rango
+            pulse = 0.72 + 0.28 * math.sin(elapsed_time * 5.0)
+            pygame.draw.circle(box_surf, (*glow_col, int(48 * pulse)), (box.w // 2, box.h // 2 - 2), 56)
+            pygame.draw.circle(box_surf, (*border_col, int(92 * pulse)), (box.w // 2, box.h // 2 - 2), 44, 1)
+            surface.blit(box_surf, box.topleft)
+
+            hdr = self.font_tiny.render("RANGO FINAL", True, COLOR_TEXT_MUTED)
+            surface.blit(hdr, hdr.get_rect(midtop=(box.centerx, box.y + 10)))
+
+            # Letra grande del rango con sombra
+            letter_shadow = self.font_rank.render(rank_letter, True, (8, 12, 16))
+            letter_surf = self.font_rank.render(rank_letter, True, rank_col)
+            surface.blit(letter_shadow, letter_shadow.get_rect(center=(box.centerx + 3, box.centery - 2)))
+            surface.blit(letter_surf, letter_surf.get_rect(center=(box.centerx, box.centery - 5)))
+
+            # Título del rango y puntuación compuesta
+            rt_surf = self.font_tiny.render(rank_title, True, rank_col)
+            rp_surf = self.font_tiny.render(f"Nota: {int(round(rank_rating))}/100", True, COLOR_TEXT_MUTED)
+            surface.blit(rt_surf, rt_surf.get_rect(midbottom=(box.centerx, box.bottom - 22)))
+            surface.blit(rp_surf, rp_surf.get_rect(midbottom=(box.centerx, box.bottom - 7)))
+
+            # Destellos giratorios alrededor de la insignia en rango S
+            if rank_letter == "S":
+                for k in range(4):
+                    ang = elapsed_time * 2.2 + k * (math.tau / 4.0)
+                    sx = int(box.centerx + math.cos(ang) * 62)
+                    sy = int(box.centery - 4 + math.sin(ang) * 52)
+                    scol = hsv_color((elapsed_time * 1.2 + k * 0.25) % 1.0, 0.9, 1.0)
+                    pygame.draw.polygon(surface, scol, [(sx, sy - 4), (sx + 4, sy), (sx, sy + 4), (sx - 4, sy)])
+        else:
+            stats = [
+                f"Tiempo restante:  {format_timer(time_remaining, show_tenths=True)}   ·   Duración:  {format_timer(time_used, show_tenths=True)}",
+                f"Ronda alcanzada:  {phase_name}",
+                f"Puntaje Ronda 1:  {score} pts   ·   Sombras purificadas:  {purified_count}",
+                f"Combo máximo:  x{max_combo_mult}  ({max_combo_kills} bajas en racha)",
+                f"Vidas restantes:  {player_hp}/{PLAYER_MAX_HP}",
+            ]
+            for i, line in enumerate(stats):
+                col = (255, 224, 108) if i == 3 and max_combo_mult >= 2 else COLOR_TEXT_MUTED
+                s_txt = self.font_body.render(line, True, col)
+                surface.blit(s_txt, s_txt.get_rect(center=(card.centerx, card.y + 148 + i * 28)))
 
         pulse = 0.65 + 0.35 * math.sin(elapsed_time * 4.5)
         prompt_col = (int(200 + 55 * pulse), int(215 + 40 * pulse), 255)
