@@ -34,10 +34,12 @@ CUSTOM_MUSIC_TRACKS: dict[str, Path] = {}
 
 def pre_init_audio() -> bool:
     """Configura el mixer antes de pygame.init() para minimizar latencia."""
+    if not hasattr(pygame, "mixer"):
+        return False
     try:
         pygame.mixer.pre_init(SAMPLE_RATE, SAMPLE_BITS, AUDIO_CHANNELS, AUDIO_BUFFER)
         return True
-    except pygame.error:
+    except Exception:
         return False
 
 
@@ -595,6 +597,8 @@ class SoundManager:
         self._last_played: dict[str, float] = {}
 
         try:
+            if not hasattr(pygame, "mixer"):
+                raise RuntimeError("pygame.mixer unavailable")
             if not pygame.mixer.get_init():
                 pygame.mixer.init(SAMPLE_RATE, SAMPLE_BITS, AUDIO_CHANNELS, AUDIO_BUFFER)
             pygame.mixer.set_num_channels(NUM_MIXER_CHANNELS)
@@ -604,7 +608,7 @@ class SoundManager:
             self._pregenerate_music()
             self.enabled = True
             self._apply_music_volume()
-        except pygame.error:
+        except Exception:
             self.enabled = False
             self.sounds.clear()
             self._procedural_music.clear()
@@ -1051,7 +1055,7 @@ class SoundManager:
                 loop_pcm = generate_arcade_action_loop(bpm=144.0, bars=16)
                 if pygame.mixer.get_init():
                     self._procedural_music["ronda1_action"] = pygame.mixer.Sound(buffer=loop_pcm)
-            except pygame.error:
+            except Exception:
                 pass
 
         self._music_gen_thread = threading.Thread(target=_worker, name="ronda1-music-synth", daemon=True)
@@ -1079,12 +1083,12 @@ class SoundManager:
         effective = 0.0 if self.muted else max(0.0, min(1.0, self.music_volume * self.master_volume))
         try:
             pygame.mixer.music.set_volume(effective)
-        except pygame.error:
+        except Exception:
             pass
         if self._music_channel is not None:
             try:
                 self._music_channel.set_volume(effective)
-            except pygame.error:
+            except Exception:
                 pass
 
     def set_music_volume(self, volume: float) -> None:
@@ -1098,7 +1102,7 @@ class SoundManager:
             return
         try:
             busy = pygame.mixer.music.get_busy()
-        except pygame.error:
+        except Exception:
             busy = False
         if not busy:
             self.play_music(self._desired_music, fade_ms=300)
@@ -1111,7 +1115,7 @@ class SoundManager:
 
         try:
             ext_busy = pygame.mixer.music.get_busy()
-        except pygame.error:
+        except Exception:
             ext_busy = False
         proc_busy = bool(self._music_channel is not None and self._music_channel.get_busy())
 
@@ -1127,7 +1131,7 @@ class SoundManager:
             if self._music_channel is not None:
                 try:
                     self._music_channel.fadeout(min(300, max(0, int(fade_ms))))
-                except pygame.error:
+                except Exception:
                     pass
             try:
                 pygame.mixer.music.load(str(path))
@@ -1138,7 +1142,7 @@ class SoundManager:
                 self._using_procedural_music = False
                 self.music_paused = False
                 return True
-            except (pygame.error, OSError):
+            except Exception:
                 self.current_music = None
                 self._using_procedural_music = False
                 self.music_paused = False
@@ -1158,7 +1162,7 @@ class SoundManager:
                 self.music_paused = False
                 self._apply_music_volume()
                 return True
-            except pygame.error:
+            except Exception:
                 self.current_music = None
                 self._using_procedural_music = False
                 self.music_paused = False
@@ -1179,7 +1183,7 @@ class SoundManager:
                 pygame.mixer.music.fadeout(int(fade_ms))
             else:
                 pygame.mixer.music.stop()
-        except pygame.error:
+        except Exception:
             pass
         if self._music_channel is not None:
             try:
@@ -1187,7 +1191,7 @@ class SoundManager:
                     self._music_channel.fadeout(int(fade_ms))
                 else:
                     self._music_channel.stop()
-            except pygame.error:
+            except Exception:
                 pass
 
     def set_music_pause(self, paused: bool) -> None:
@@ -1211,7 +1215,7 @@ class SoundManager:
                         pygame.mixer.music.unpause()
                 self.music_paused = False
                 self._apply_music_volume()
-        except pygame.error:
+        except Exception:
             pass
 
     def set_master_volume(self, volume: float) -> None:
@@ -1233,7 +1237,7 @@ class SoundManager:
                 for ch_idx in range(1, NUM_MIXER_CHANNELS):
                     try:
                         pygame.mixer.Channel(ch_idx).stop()
-                    except pygame.error:
+                    except Exception:
                         pass
             self._apply_music_volume()
         return self.muted
@@ -1258,5 +1262,5 @@ class SoundManager:
             if channel is not None and volume_scale != 1.0:
                 channel.set_volume(max(0.0, min(1.0, volume_scale)))
             return channel is not None
-        except pygame.error:
+        except Exception:
             return False

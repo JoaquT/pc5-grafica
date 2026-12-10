@@ -1,4 +1,21 @@
+# /// script
+# dependencies = [
+#     "pygame-ce",
+# ]
+# ///
+
 import asyncio
+import sys
+
+import pygame
+
+if sys.platform == "emscripten":
+    try:
+        import platform
+
+        platform.window.canvas.style.imageRendering = "pixelated"
+    except Exception:
+        pass
 
 from game import Game
 
@@ -8,5 +25,4 @@ async def main() -> None:
     await game.run_async()
 
 
-if __name__ == "__main__":
-    asyncio.run(main())
+asyncio.run(main())
