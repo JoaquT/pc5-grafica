@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import random
 import pygame
@@ -61,6 +62,7 @@ from game.settings import (
     FRAGMENT_BULLET_SPEED,
     FRAGMENT_LIGHT_RADIUS,
     FRAGMENT_MAX_DISTANCE,
+    IS_WEB,
     JUMPER_SLAM_RADIUS,
     JUMPER_SPEED,
     MAX_ACTIVE_PUDDLES,
@@ -142,8 +144,19 @@ class Game:
         pygame.init()
         self.headless = headless
         self.is_fullscreen = False
-        flags = pygame.HIDDEN if headless else 0
-        self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), flags)
+        self._web_audio_unlocked = not IS_WEB
+        if IS_WEB:
+            # En navegador (pygbag/Emscripten) evitamos flags FULLSCREEN/SCALED conflictivos
+            self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        elif headless:
+            self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.HIDDEN)
+        else:
+            # Inicializar con pygame.SCALED desde el arranque evita el error SDL2
+            # "failed to create renderer" al alternar a pantalla completa en Windows.
+            try:
+                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SCALED)
+            except pygame.error:
+                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0)
         pygame.display.set_caption(WINDOW_TITLE)
         self.clock = pygame.time.Clock()
         self.ui = UIRenderer()
@@ -820,17 +833,32 @@ class Game:
 
     def toggle_fullscreen(self) -> None:
         """Alterna entre modo ventana y pantalla completa escalada conservando resolución lógica y puntería."""
-        if self.headless:
+        if self.headless or IS_WEB:
             return
-        target_fullscreen = not self.is_fullscreen
-        flags = (pygame.FULLSCREEN | pygame.SCALED) if target_fullscreen else 0
+        was_fullscreen = pygame.display.is_fullscreen()
+        target_fullscreen = not was_fullscreen
+        try:
+            pygame.display.toggle_fullscreen()
+            now_fullscreen = pygame.display.is_fullscreen()
+            if now_fullscreen == target_fullscreen:
+                surf = pygame.display.get_surface()
+                if surf is not None:
+                    self.screen = surf
+                self.is_fullscreen = now_fullscreen
+                return
+        except pygame.error:
+            pass
+
+        # Respaldo si el backend no cambió con toggle_fullscreen()
+        flags = (pygame.FULLSCREEN | pygame.SCALED) if target_fullscreen else pygame.SCALED
         try:
             self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), flags)
-            self.is_fullscreen = target_fullscreen
+            self.is_fullscreen = pygame.display.is_fullscreen()
         except pygame.error:
             try:
-                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0)
-                self.is_fullscreen = False
+                fb_flags = pygame.FULLSCREEN if target_fullscreen else 0
+                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), fb_flags)
+                self.is_fullscreen = pygame.display.is_fullscreen()
             except pygame.error:
                 pass
 
@@ -853,8 +881,14 @@ class Game:
                             break
 
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_F11:
-                    self.toggle_fullscreen()
+                if IS_WEB and not self._web_audio_unlocked:
+                    self._web_audio_unlocked = True
+                    self.sound.ensure_music_playing()
+                if event.key == pygame.K_F11 or (
+                    event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)
+                ):
+                    if not IS_WEB:
+                        self.toggle_fullscreen()
                     continue
                 if event.key == pygame.K_m:
                     self.sound.toggle_mute()
@@ -868,7 +902,8 @@ class Game:
                     elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
                         self._activate_main_menu_option(self.menu_index)
                     elif event.key == pygame.K_ESCAPE:
-                        self.running = False
+                        if not IS_WEB:
+                            self.running = False
 
                 elif self.state == GameState.INSTRUCTIONS:
                     if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE, pygame.K_RETURN, pygame.K_SPACE):
@@ -945,6 +980,9 @@ class Game:
                         self.sound.play("color_switch")
 
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if IS_WEB and not self._web_audio_unlocked:
+                    self._web_audio_unlocked = True
+                    self.sound.ensure_music_playing()
                 if self.ui.get_sfx_badge_rect().collidepoint(event.pos):
                     self.sound.toggle_mute()
                     continue
@@ -2754,10 +2792,15 @@ class Game:
 
         pygame.display.flip()
 
-    def run(self) -> None:
+    async def run_async(self) -> None:
         while self.running:
             dt = min(self.clock.tick(FPS) / 1000.0, MAX_DT)
             self.handle_events()
             self.update(dt)
             self.render()
-        pygame.quit()
+            await asyncio.sleep(0)
+        if not IS_WEB:
+            pygame.quit()
+
+    def run(self) -> None:
+        asyncio.run(self.run_async())

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
-import numpy as np
 import pygame
 
 from game.settings import (
@@ -108,68 +107,56 @@ def _boost_native_readability(
 ) -> pygame.Surface:
     """Realza suavemente brillo y medios tonos del pixel art nativo para destacar en la penumbra nocturna.
 
-    Se ejecuta una sola vez al cargar la hoja (vectorizado con numpy, 0 impacto en FPS) y preserva
-    los contornos más oscuros junto con los colores originales (lava, ojos cian, magia violeta).
+    Implementado con LUT de 256 bytes y `bytes.translate` (C puro, sin numpy ni PIL, 100% compatible con pygbag).
     """
-    rgb = pygame.surfarray.array3d(surface).astype(np.float32)
-    alpha = pygame.surfarray.array_alpha(surface)
-    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
-
-    # Curva suave: conserva negros de contorno (< 22) y levanta medios tonos y luces
-    norm = np.clip(rgb / 255.0, 0.0, 1.0)
-    curved = (norm ** gamma) * 255.0 * gain + lift
-    outline_mask = (lum < 22.0)[:, :, None]
-    boosted = np.where(outline_mask, np.clip(rgb * 1.08 + 4.0, 0.0, 255.0), np.clip(curved, 0.0, 255.0))
-    val = boosted.astype(np.uint8)
-
-    out = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-    out_rgb = pygame.surfarray.pixels3d(out)
-    out_rgb[:, :, :] = val
-    del out_rgb
-    out_a = pygame.surfarray.pixels_alpha(out)
-    out_a[:, :] = alpha
-    del out_a
-    return out.convert_alpha()
+    lut = bytes(
+        min(255, int(i * 1.08 + 4.0))
+        if i < 22
+        else min(255, max(0, int(((i / 255.0) ** gamma) * 255.0 * gain + lift)))
+        for i in range(256)
+    )
+    raw = pygame.image.tobytes(surface, "RGBA")
+    mapped = bytearray(raw.translate(lut))
+    mapped[3::4] = raw[3::4]
+    return pygame.image.frombytes(bytes(mapped), surface.get_size(), "RGBA").convert_alpha()
 
 
 def _to_bright_grayscale(surface: pygame.Surface, boost_dark: bool = False) -> pygame.Surface:
-    """Convierte un sprite/hoja a escala de grises de alto contraste (vectorizado con numpy).
+    """Convierte un sprite/hoja a escala de grises de alto contraste (pygame + LUT, sin numpy).
 
     Eleva la luminancia del cuerpo para que tintes G/B/Cian/Amarillo/Blanco brillen con claridad
     incluso sobre sprites originalmente rojo lava (Hell Knight) o índigo oscuro (Tigre / Eco).
     """
-    rgb = pygame.surfarray.array3d(surface).astype(np.float32)
-    alpha = pygame.surfarray.array_alpha(surface)
-    visible = alpha > 0
+    gray_surf = pygame.transform.grayscale(surface)
+    raw = pygame.image.tobytes(gray_surf, "RGBA")
 
-    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
-    if boost_dark and np.any(visible):
-        # Estiramiento de contraste robusto para sprites oscuros o saturados en un solo canal
-        vis_lum = lum[visible]
-        hi = float(np.percentile(vis_lum, 95))
-        lo = float(np.percentile(vis_lum, 10))
-        span = max(24.0, hi - lo)
-        norm = np.clip((lum - lo) / span, 0.0, 1.0)
-        # Curva gamma < 1 para elevar medios tonos y mantener contornos nítidos
-        lifted = np.where(lum < max(22.0, lo * 0.85), np.clip(lum * 0.78, 18.0, 48.0), 92.0 + 163.0 * (norm ** 0.66))
-        val = np.clip(lifted, 0.0, 255.0).astype(np.uint8)
+    if boost_dark:
+        # Muestreo rápido (1 de cada 4 píxeles) para estimar percentiles p10 y p95 de luminancia visible
+        vis_lums = [lum for lum, a in zip(raw[0::16], raw[3::16]) if a > 0]
+        if vis_lums:
+            vis_lums.sort()
+            n = len(vis_lums)
+            lo = float(vis_lums[int(n * 0.10)])
+            hi = float(vis_lums[min(n - 1, int(n * 0.95))])
+            span = max(24.0, hi - lo)
+            outline_cut = max(22.0, lo * 0.85)
+            lut = bytes(
+                min(48, max(18, int(i * 0.78)))
+                if i < outline_cut
+                else min(255, max(0, int(92.0 + 163.0 * (min(1.0, max(0.0, (i - lo) / span)) ** 0.66))))
+                for i in range(256)
+            )
+        else:
+            lut = bytes(range(256))
     else:
-        val = np.where(
-            lum < 46.0,
-            np.clip(lum * 0.72, 14.0, 255.0),
-            np.clip(lum * 1.48 + 46.0, 0.0, 255.0),
-        ).astype(np.uint8)
+        lut = bytes(
+            min(255, max(14, int(i * 0.72))) if i < 46 else min(255, int(i * 1.48 + 46.0))
+            for i in range(256)
+        )
 
-    out = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-    out_rgb = pygame.surfarray.pixels3d(out)
-    out_rgb[:, :, 0] = val
-    out_rgb[:, :, 1] = val
-    out_rgb[:, :, 2] = val
-    del out_rgb
-    out_a = pygame.surfarray.pixels_alpha(out)
-    out_a[:, :] = alpha
-    del out_a
-    return out.convert_alpha()
+    mapped = bytearray(raw.translate(lut))
+    mapped[3::4] = raw[3::4]
+    return pygame.image.frombytes(bytes(mapped), surface.get_size(), "RGBA").convert_alpha()
 
 
 def _is_unlocked_region(sheet: pygame.Surface, rect: pygame.Rect) -> bool:

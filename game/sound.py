@@ -14,10 +14,12 @@ import threading
 import time
 import pygame
 
+from game.settings import IS_WEB
+
 SAMPLE_RATE = 44100
 SAMPLE_BITS = -16
 AUDIO_CHANNELS = 1
-AUDIO_BUFFER = 512
+AUDIO_BUFFER = 1024 if IS_WEB else 512
 NUM_MIXER_CHANNELS = 16
 
 DEFAULT_MASTER_VOLUME = 1.0
@@ -27,9 +29,7 @@ MIN_REPEAT_INTERVAL = 0.04
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MUSIC_DIR = PROJECT_ROOT / "assets" / "music"
 MUSIC_EXTENSIONS = (".ogg", ".mp3", ".wav")
-CUSTOM_MUSIC_TRACKS: dict[str, Path] = {
-    "ronda1_action": PROJECT_ROOT / "Ninja Adventure - Asset Pack" / "Audio" / "Musics" / "34  - Fight.ogg",
-}
+CUSTOM_MUSIC_TRACKS: dict[str, Path] = {}
 
 
 def pre_init_audio() -> bool:
@@ -583,6 +583,7 @@ class SoundManager:
         self.music_volume: float = max(0.0, min(1.0, music_volume))
         self.music_dir: Path = music_dir if music_dir is not None else MUSIC_DIR
         self.current_music: str | None = None
+        self._desired_music: str | None = None
         self.music_paused: bool = False
         self.min_repeat_interval: float = MIN_REPEAT_INTERVAL
         self.sounds: dict[str, pygame.mixer.Sound] = {}
@@ -1042,7 +1043,7 @@ class SoundManager:
 
     def _pregenerate_music(self) -> None:
         """Pregenera la pista darksynth de respaldo en segundo plano sin bloquear el arranque."""
-        if self._resolve_music_path("ronda1_action") is not None:
+        if IS_WEB or self._resolve_music_path("ronda1_action") is not None:
             return
 
         def _worker() -> None:
@@ -1091,8 +1092,20 @@ class SoundManager:
         self.music_volume = max(0.0, min(1.0, volume))
         self._apply_music_volume()
 
+    def ensure_music_playing(self) -> None:
+        """Reintenta arrancar la música deseada tras la primera interacción en navegadores web."""
+        if not self.enabled or self.muted or self.music_paused or not self._desired_music:
+            return
+        try:
+            busy = pygame.mixer.music.get_busy()
+        except pygame.error:
+            busy = False
+        if not busy:
+            self.play_music(self._desired_music, fade_ms=300)
+
     def play_music(self, track_name: str, fade_ms: int = 800) -> bool:
         """Reproduce en bucle una pista externa con prioridad, o la pista procedural arcade si no existe."""
+        self._desired_music = track_name
         if not self.enabled:
             return False
 
@@ -1156,6 +1169,7 @@ class SoundManager:
     def stop_music(self, fade_ms: int = 500) -> None:
         """Detiene la música de fondo (externa o procedural) con desvanecimiento suave."""
         self.current_music = None
+        self._desired_music = None
         self._using_procedural_music = False
         self.music_paused = False
         if not self.enabled:

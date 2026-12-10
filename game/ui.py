@@ -31,6 +31,7 @@ from game.settings import (
     COMBO_DECAY_TIME,
     DAMAGE_VIGNETTE_DURATION,
     HUD_HEIGHT,
+    IS_WEB,
     MAX_GAME_TIME,
     MINIMAP_HEIGHT,
     MINIMAP_WIDTH,
@@ -123,18 +124,40 @@ def compute_victory_rank(
     return "C", total, "SOBREVIVIENTE"
 
 
+def _load_ui_font(
+    names: str,
+    size: int,
+    bold: bool = False,
+    italic: bool = False,
+) -> pygame.font.Font:
+    """Carga fuente del sistema en escritorio con respaldo seguro a Font(None, size) en WebAssembly."""
+    if not IS_WEB:
+        try:
+            font = pygame.font.SysFont(names, size, bold=bold, italic=italic)
+            if font is not None:
+                return font
+        except (pygame.error, OSError):
+            pass
+    # En WebAssembly/pygbag la fuente integrada evita dependencias de fuentes del sistema
+    fallback_size = max(12, int(round(size * 1.18)))
+    font = pygame.font.Font(None, fallback_size)
+    font.set_bold(bold)
+    font.set_italic(italic)
+    return font
+
+
 class UIRenderer:
     def __init__(self) -> None:
         font_stack = "segoeui,arial,dejavusans"
-        self.font_title = pygame.font.SysFont(font_stack, 50, bold=True)
-        self.font_rank = pygame.font.SysFont(font_stack, 84, bold=True)
-        self.font_subtitle = pygame.font.SysFont(font_stack, 19, italic=True)
-        self.font_heading = pygame.font.SysFont(font_stack, 22, bold=True)
-        self.font_timer = pygame.font.SysFont("consolas,couriernew,monospace", 27, bold=True)
-        self.font_body = pygame.font.SysFont(font_stack, 16)
-        self.font_small = pygame.font.SysFont(font_stack, 14, bold=True)
-        self.font_tiny = pygame.font.SysFont(font_stack, 13)
-        self.font_floating = pygame.font.SysFont(font_stack, 16, bold=True)
+        self.font_title = _load_ui_font(font_stack, 50, bold=True)
+        self.font_rank = _load_ui_font(font_stack, 84, bold=True)
+        self.font_subtitle = _load_ui_font(font_stack, 19, italic=True)
+        self.font_heading = _load_ui_font(font_stack, 22, bold=True)
+        self.font_timer = _load_ui_font("consolas,couriernew,monospace", 27, bold=True)
+        self.font_body = _load_ui_font(font_stack, 16)
+        self.font_small = _load_ui_font(font_stack, 14, bold=True)
+        self.font_tiny = _load_ui_font(font_stack, 13)
+        self.font_floating = _load_ui_font(font_stack, 16, bold=True)
 
         self._rgb_diagram = self._build_rgb_venn_surface()
         self._menu_backdrop = self._build_menu_backdrop()

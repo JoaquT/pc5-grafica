@@ -1,0 +1,33 @@
+# Python / PyGame / pygbag build artifacts
+build/
+dist/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Packs originales comprimidos y grabaciones multimedia
+*.zip
+*.rar
+*.7z
+*.mp4
+*.mov
+*.avi
+*.mkv
+
+# Sprites crudos sin procesar y audio sin comprimir (usar PNG limpios y OGG)
+assets/music/sprites/
+assets/sprites/**/*.webp
+assets/music/*.wav
+assets/music/*.mp3
+Ninja Adventure - Asset Pack/
+
+# Archivos temporales y del sistema
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

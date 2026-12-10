@@ -1,6 +1,10 @@
 """Configuración general, constantes de balance y paleta de colores."""
 
 from enum import Enum, auto
+import sys
+
+# Bandera global para detectar ejecución en navegador vía WebAssembly / pygbag
+IS_WEB: bool = sys.platform == "emscripten"
 
 # =============================================================================
 # VENTANA (VIEWPORT AMPLIADO) Y RENDIMIENTO
