@@ -1,0 +1,131 @@
+{
+  "generated_by": "tools/prepare_custom_sprites.py",
+  "sheets": {
+    "player": {
+      "source": "assets/music/sprites/player.webp",
+      "output": "assets/sprites/custom_clean/player.png",
+      "rows": 4,
+      "cols": 4,
+      "frames": 16,
+      "cell_w": 68,
+      "cell_h": 62,
+      "canonical_body_px": 56,
+      "align": "bottom",
+      "row_names": [
+        "idle",
+        "walk",
+        "dash",
+        "shoot"
+      ]
+    },
+    "boss_tiger": {
+      "source": "assets/music/sprites/boss_tiger.webp",
+      "output": "assets/sprites/custom_clean/boss_tiger.png",
+      "rows": 4,
+      "cols": 4,
+      "frames": 16,
+      "cell_w": 138,
+      "cell_h": 122,
+      "canonical_body_px": 126,
+      "align": "bottom",
+      "row_names": [
+        "idle_front",
+        "prowl_walk",
+        "attack_slash",
+        "hurt_death"
+      ]
+    },
+    "hell_knight": {
+      "source": "assets/music/sprites/hell_knight.webp",
+      "output": "assets/sprites/custom_clean/hell_knight.png",
+      "rows": 4,
+      "cols": 4,
+      "frames": 16,
+      "cell_w": 126,
+      "cell_h": 110,
+      "canonical_body_px": 92,
+      "align": "bottom",
+      "row_names": [
+        "walk_prep",
+        "jump_air",
+        "land_slam",
+        "stun_damage"
+      ]
+    },
+    "eco_viral": {
+      "source": "assets/music/sprites/eco_viral.webp",
+      "output": "assets/sprites/custom_clean/eco_viral.png",
+      "rows": 3,
+      "cols": 4,
+      "frames": 12,
+      "cell_w": 70,
+      "cell_h": 64,
+      "canonical_body_px": 60,
+      "align": "center",
+      "row_names": [
+        "float_idle",
+        "fast_move",
+        "split_rupture"
+      ]
+    },
+    "mini_eco": {
+      "source": "assets/music/sprites/eco_viral.webp",
+      "output": "assets/sprites/custom_clean/mini_eco.png",
+      "rows": 1,
+      "cols": 8,
+      "frames": 8,
+      "cell_w": 36,
+      "cell_h": 36,
+      "canonical_body_px": 34,
+      "align": "center",
+      "groups": {
+        "shadow_wisps": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "colored_minis": [
+          4,
+          5,
+          6,
+          7
+        ]
+      }
+    },
+    "shadow_ghost": {
+      "source": "assets/sprites/custom_clean/shadow_ghost.webp",
+      "output": "assets/sprites/custom_clean/shadow_ghost.png",
+      "rows": 4,
+      "cols": 4,
+      "frames": 16,
+      "cell_w": 68,
+      "cell_h": 62,
+      "canonical_body_px": 50,
+      "align": "center",
+      "row_names": [
+        "idle",
+        "chase",
+        "lunge",
+        "hit_death"
+      ]
+    },
+    "shadow_shooter": {
+      "source": "assets/sprites/custom_clean/shadow_shooter.webp",
+      "output": "assets/sprites/custom_clean/shadow_shooter.png",
+      "rows": 4,
+      "cols": 4,
+      "frames": 16,
+      "cell_w": 72,
+      "cell_h": 66,
+      "canonical_body_px": 60,
+      "align": "center",
+      "row_names": [
+        "idle",
+        "move",
+        "shoot",
+        "hit_death"
+      ]
+    }
+  }
+}

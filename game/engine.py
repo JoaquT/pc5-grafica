@@ -7,7 +7,16 @@ import random
 import pygame
 
 from game.camera import Camera
-from game.effects import FloatingText, LightFlare, LightingSystem, Particle, Shockwave, spawn_burst, spawn_dust_puff
+from game.effects import (
+    FloatingText,
+    LightFlare,
+    LightingSystem,
+    Particle,
+    Shockwave,
+    SpriteParticle,
+    spawn_burst,
+    spawn_dust_puff,
+)
 from game.entities import (
     Boss,
     Bullet,
@@ -132,6 +141,7 @@ class Game:
         pre_init_audio()
         pygame.init()
         self.headless = headless
+        self.is_fullscreen = False
         flags = pygame.HIDDEN if headless else 0
         self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), flags)
         pygame.display.set_caption(WINDOW_TITLE)
@@ -373,6 +383,20 @@ class Game:
     def _spawn_viral_split(self, parent: Enemy) -> None:
         """Divide un Eco Viral en 2 Mini-Ecos veloces pre-cargados con 2 colores distintos."""
         self.sound.play("viral_split")
+        # Reproducir brevemente los 4 frames de ruptura/división (Fila 2) en el punto de nacimiento
+        split_frames = get_sprite_assets().get_eco_viral_split_frames(getattr(parent, "facing_right", True))
+        if split_frames:
+            self.particles.append(
+                SpriteParticle(
+                    parent.x,
+                    parent.y,
+                    0.0,
+                    0.0,
+                    frames=split_frames,
+                    lifetime=0.34,
+                    drag=0.0,
+                )
+            )
         base_ang = parent.facing_angle + math.pi * 0.5
         # Asegurar pares de colores primarios variados (Amarillo, Cian o Magenta)
         all_pairs = [("r", "g"), ("g", "b"), ("r", "b")]
@@ -794,6 +818,22 @@ class Game:
         if len(self.puddles) > MAX_ACTIVE_PUDDLES:
             self.puddles.pop(0)
 
+    def toggle_fullscreen(self) -> None:
+        """Alterna entre modo ventana y pantalla completa escalada conservando resolución lógica y puntería."""
+        if self.headless:
+            return
+        target_fullscreen = not self.is_fullscreen
+        flags = (pygame.FULLSCREEN | pygame.SCALED) if target_fullscreen else 0
+        try:
+            self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), flags)
+            self.is_fullscreen = target_fullscreen
+        except pygame.error:
+            try:
+                self.screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT), 0)
+                self.is_fullscreen = False
+            except pygame.error:
+                pass
+
     def handle_events(self) -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -813,6 +853,9 @@ class Game:
                             break
 
             elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_F11:
+                    self.toggle_fullscreen()
+                    continue
                 if event.key == pygame.K_m:
                     self.sound.toggle_mute()
                     continue
@@ -1406,7 +1449,6 @@ class Game:
 
     def _on_repeat_punish(self, enemy: Enemy) -> None:
         self.sound.play("repeat_punish")
-        self._reset_combo(notify=True)
         col = (255, 78, 125)
         self.shockwaves.append(Shockwave(enemy.x, enemy.y, 6, 44, col, lifetime=0.24, width=3, fill_alpha=65))
         spawn_burst(
@@ -1455,6 +1497,21 @@ class Game:
     def _on_enemy_explosion(self, enemy: Enemy, killed_by_rainbow: bool = False) -> None:
         self.sound.play("rgb_explosion")
         self.player.refund_energy(PRISM_KILL_ENERGY_REFUND)
+
+        # Efecto breve de disolución en humo oscuro/arcano (Fila 3, frames 1-3) al morir
+        facing_r = getattr(enemy, "facing_right", True)
+        if enemy.behavior in ("chase", "zigzag"):
+            death_frames = get_sprite_assets().get_shadow_ghost_death_frames(facing_r)
+            if death_frames:
+                self.particles.append(
+                    SpriteParticle(enemy.x, enemy.y, 0.0, 0.0, frames=death_frames, lifetime=0.34, drag=0.0)
+                )
+        elif enemy.behavior == "voice":
+            death_frames = get_sprite_assets().get_shadow_shooter_death_frames(facing_r)
+            if death_frames:
+                self.particles.append(
+                    SpriteParticle(enemy.x, enemy.y, 0.0, 0.0, frames=death_frames, lifetime=0.38, drag=0.0)
+                )
 
         if enemy.behavior == "voice":
             self._spawn_puddle(enemy.x, enemy.y)
@@ -2355,15 +2412,25 @@ class Game:
             sx = enemy.x - cam_x
             sy = enemy.y - cam_y - (enemy.height_offset if isinstance(enemy, JumperEnemy) else 0.0)
             if enemy.purifying:
-                self.lighting.add_light(sx, sy, 130, COLOR_PURE_WHITE, intensity=1.2)
+                self.lighting.add_light(sx, sy, 145, COLOR_PURE_WHITE, intensity=1.25)
             elif active_n > 0:
                 e_col = enemy.rgb.get_color()
-                soft_col = tuple(min(255, int(c * 0.72 + 75)) for c in e_col)
-                self.lighting.add_light(sx, sy, ENEMY_LIT_LIGHT_RADIUS + active_n * 16, soft_col, intensity=0.95)
+                soft_col = tuple(min(255, int(c * 0.65 + 110)) for c in e_col)
+                self.lighting.add_light(
+                    sx,
+                    sy,
+                    ENEMY_LIT_LIGHT_RADIUS + 20 + active_n * 18,
+                    soft_col,
+                    intensity=1.12,
+                )
             elif enemy.behavior == "carrier":
-                self.lighting.add_light(sx, sy, 108, (255, 218, 86), intensity=0.95)
+                self.lighting.add_light(sx, sy, 112, (255, 218, 86), intensity=1.0)
             elif enemy.behavior == "viral":
-                self.lighting.add_light(sx, sy, 84, (96, 238, 202), intensity=0.68)
+                self.lighting.add_light(sx, sy, 104, (148, 245, 228), intensity=0.88)
+            elif enemy.behavior == "mini_echo":
+                self.lighting.add_light(sx, sy, 74, (155, 175, 235), intensity=0.76)
+            elif enemy.behavior == "voice":
+                self.lighting.add_light(sx, sy, 98, (192, 152, 248), intensity=0.84)
             elif isinstance(enemy, JumperEnemy):
                 if enemy.leap_state in ("prep", "air"):
                     self.lighting.add_light(
@@ -2371,9 +2438,12 @@ class Game:
                         enemy.leap_target[1] - cam_y,
                         JUMPER_SLAM_RADIUS * 1.15,
                         (255, 72, 92),
-                        intensity=0.62,
+                        intensity=0.68,
                     )
-                self.lighting.add_light(sx, sy, 86, (185, 58, 110), intensity=0.58)
+                self.lighting.add_light(sx, sy, 124, (245, 172, 132), intensity=0.92)
+            else:
+                # Fantasma común / zigzag: halo espectral suave para que su pixel art sea siempre nítido
+                self.lighting.add_light(sx, sy, 84, (152, 172, 230), intensity=0.76)
 
         if self.boss is not None and (self.boss.alive or self.boss.dying):
             if self.boss.dying:
@@ -2384,29 +2454,29 @@ class Game:
                     if (self.boss.death_flash_timer > 0.0 and self.boss.death_flash_color is not None)
                     else COLOR_PURE_WHITE
                 )
-                self.lighting.add_light(bsx, bsy, 225, d_col, intensity=1.35)
+                self.lighting.add_light(bsx, bsy, 240, d_col, intensity=1.35)
             elif self.boss.in_illusion_phase:
                 for tiger in self.boss.illusion_tigers:
                     tsx = tiger.x - cam_x
                     tsy = tiger.y - cam_y
                     if tiger.active_channel is not None:
-                        t_col = tuple(min(255, int(c * 0.75 + 75)) for c in tiger.display_color)
-                        self.lighting.add_light(tsx, tsy, 118, t_col, intensity=1.0)
+                        t_col = tuple(min(255, int(c * 0.65 + 110)) for c in tiger.display_color)
+                        self.lighting.add_light(tsx, tsy, 136, t_col, intensity=1.12)
                     else:
-                        self.lighting.add_light(tsx, tsy, 76, (150, 70, 195), intensity=0.55)
+                        self.lighting.add_light(tsx, tsy, 108, (186, 140, 242), intensity=0.84)
             else:
                 bsx = self.boss.x - cam_x
                 bsy = self.boss.y - cam_y
                 if self.boss.is_intangible:
-                    self.lighting.add_light(bsx, bsy, 145, (165, 45, 225), intensity=0.82)
+                    self.lighting.add_light(bsx, bsy, 165, (190, 95, 245), intensity=0.95)
                 elif self.boss.flash_timer > 0.0:
-                    self.lighting.add_light(bsx, bsy, 190, COLOR_PURE_WHITE, intensity=1.25)
+                    self.lighting.add_light(bsx, bsy, 205, COLOR_PURE_WHITE, intensity=1.30)
                 elif self.boss.rgb.active_count() > 0:
-                    b_col = tuple(min(255, int(c * 0.75 + 75)) for c in self.boss.rgb.get_color())
-                    self.lighting.add_light(bsx, bsy, 145, b_col, intensity=1.0)
+                    b_col = tuple(min(255, int(c * 0.65 + 110)) for c in self.boss.rgb.get_color())
+                    self.lighting.add_light(bsx, bsy, 168, b_col, intensity=1.15)
                 else:
-                    aura_c = (210, 65, 130) if self.boss.enraged else (140, 60, 180)
-                    self.lighting.add_light(bsx, bsy, 105, aura_c, intensity=0.62)
+                    aura_c = (238, 122, 175) if self.boss.enraged else (188, 148, 242)
+                    self.lighting.add_light(bsx, bsy, 152, aura_c, intensity=0.90)
 
         for puddle in self.puddles:
             if puddle.alive:
@@ -2573,6 +2643,7 @@ class Game:
 
         if self.state in (GameState.PLAYING, GameState.PAUSED):
             self.ui.draw_boss_offscreen_arrows(self.screen, self.boss, self.camera, self.sim_time)
+            self.ui.draw_orb_offscreen_indicators(self.screen, self.rainbow_orbs, self.camera, self.sim_time)
             self.ui.draw_minimap(
                 self.screen,
                 self.player,

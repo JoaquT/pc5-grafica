@@ -1039,16 +1039,20 @@ class UIRenderer:
             p1 = (int(px + ax * 4.2), int(py + ay * 4.2))
             pygame.draw.line(panel, (124, 232, 228, 235), p0, p1, 2)
 
-        # Orbes de Power-up en el suelo (Arcoíris, Sobrecarga Cian, Pulso Dorado)
+        # Orbes de Power-up en el suelo (punto brillante parpadeante con su color temático)
         if rainbow_orbs:
+            blink_on = int(elapsed_time * 8.0) % 2 == 0
             for orb in rainbow_orbs:
                 if not orb.alive:
                     continue
                 orb_col = orb.current_color(elapsed_time)
                 ox = int(orb.x * sx)
                 oy = int(orb.y * sy)
-                pygame.draw.circle(panel, (*orb_col, 255), (ox, oy), 3)
-                pygame.draw.circle(panel, (255, 255, 255, 230), (ox, oy), 1)
+                halo_r = 6 if blink_on else 4
+                core_r = 4 if blink_on else 3
+                pygame.draw.circle(panel, (*orb_col, 105 if blink_on else 65), (ox, oy), halo_r)
+                pygame.draw.circle(panel, (*orb_col, 255), (ox, oy), core_r)
+                pygame.draw.circle(panel, (255, 255, 255, 245), (ox, oy), 2 if blink_on else 1)
 
         # Enemigos activos (marca especial para Portador dorado y Saltador tanque)
         for enemy in enemies:
@@ -1169,6 +1173,72 @@ class UIRenderer:
             pygame.draw.polygon(surface, color, pts)
             pygame.draw.polygon(surface, COLOR_PURE_WHITE, pts, 1)
 
+    def draw_orb_offscreen_indicators(
+        self,
+        surface: pygame.Surface,
+        rainbow_orbs: list[RainbowOrb] | None,
+        camera: Camera,
+        elapsed_time: float,
+    ) -> None:
+        """Indicador direccional sutil en el borde cuando un orbe de Power-up está fuera de cámara."""
+        if not rainbow_orbs:
+            return
+
+        view_cx = SCREEN_WIDTH * 0.5
+        pad_x = 26.0
+        pad_top = HUD_HEIGHT + 24.0
+        pad_bottom = SCREEN_HEIGHT - 26.0
+        half_w = view_cx - pad_x
+        half_h = (pad_bottom - pad_top) * 0.5
+        mid_y = (pad_top + pad_bottom) * 0.5
+
+        for orb in rainbow_orbs:
+            if not orb.alive:
+                continue
+            sx, sy = camera.world_to_screen(orb.x, orb.y)
+            # Ocultar automáticamente si el orbe ya está dentro del rectángulo visible de cámara
+            if 10 <= sx <= SCREEN_WIDTH - 10 and HUD_HEIGHT + 6 <= sy <= SCREEN_HEIGHT - 10:
+                continue
+
+            dx = sx - view_cx
+            dy = sy - mid_y
+            if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+                continue
+
+            scale_x = half_w / abs(dx) if abs(dx) > 1e-4 else 1e9
+            scale_y = half_h / abs(dy) if abs(dy) > 1e-4 else 1e9
+            t = min(scale_x, scale_y)
+            ax = view_cx + dx * t
+            ay = mid_y + dy * t
+            ang = math.atan2(dy, dx)
+            cos_a = math.cos(ang)
+            sin_a = math.sin(ang)
+
+            color = orb.current_color(elapsed_time)
+            pulse = 0.5 + 0.5 * math.sin(elapsed_time * 9.0 + orb.age * 2.0)
+
+            # Halo suave pulsante alrededor del indicador
+            halo_r = int(12 + 3 * pulse)
+            halo = pygame.Surface((halo_r * 2 + 4, halo_r * 2 + 4), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (*color, int(72 + 48 * pulse)), (halo_r + 2, halo_r + 2), halo_r)
+            surface.blit(halo, (int(ax) - halo_r - 2, int(ay) - halo_r - 2))
+
+            # Rombo/flecha sutil apuntando hacia el orbe
+            size = 8.5 + 1.8 * pulse
+            local = [
+                (size * 1.25, 0.0),
+                (0.0, -size * 0.68),
+                (-size * 0.90, 0.0),
+                (0.0, size * 0.68),
+            ]
+            pts = [
+                (int(ax + px * cos_a - py * sin_a), int(ay + px * sin_a + py * cos_a))
+                for px, py in local
+            ]
+            pygame.draw.polygon(surface, color, pts)
+            pygame.draw.polygon(surface, COLOR_PURE_WHITE, pts, 1)
+            pygame.draw.circle(surface, COLOR_PURE_WHITE, (int(ax), int(ay)), 2)
+
     def draw_start_screen(
         self,
         surface: pygame.Surface,
@@ -1215,7 +1285,7 @@ class UIRenderer:
         
 
         hint = self.font_tiny.render(
-            "WASD: Mover  ·  Espacio / Shift: Dash  ·  Enter o Clic: Elegir",
+            "WASD: Mover  ·  Espacio / Shift: Dash  ·  F11: Pantalla completa  ·  Enter o Clic: Elegir",
             True,
             COLOR_TEXT_MUTED,
         )
@@ -1279,7 +1349,7 @@ class UIRenderer:
 
         rules_lines = [
             ("• Rojo empuja, Verde frena y Azul atraviesa y rebota en bordes.", COLOR_TEXT_PRIMARY),
-            ("• No repitas un color ya encendido o la sombra se abalanzará (y romperá tu Combo).", COLOR_DANGER),
+            ("• No repitas un color ya encendido o la sombra se abalanzará hacia ti.", COLOR_DANGER),
             (f"• Ronda 1: alcanza {ROUND1_TARGET_SCORE} pts encadenando bajas con Combo (x1 a x4).", COLOR_VICTORY),
             ("• Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores (¡1 tiro los remata!).", (112, 250, 214)),
             ("• El Portador suelta 3 orbes: Arcoíris, Sobrecarga Prismática (∞ energía) o Pulso Blanco.", (255, 228, 105)),
@@ -1332,17 +1402,18 @@ class UIRenderer:
             ("Clic Izquierdo", "Disparar un rayo de luz"),
             ("Espacio / Shift", "Dash prismático"),
             ("1 / 2 / 3 o Rueda", "Cambiar entre Rojo, Verde y Azul"),
+            ("F11", "Alternar pantalla completa"),
             ("M", "Silenciar o activar el sonido"),
             ("P / ESC", "Pausar o reanudar la partida"),
         ]
 
-        start_y = card.y + 24
-        row_h = 50
+        start_y = card.y + 18
+        row_h = 46
         for i, (key_txt, desc_txt) in enumerate(controls):
             y = start_y + i * row_h
-            badge = pygame.Rect(card.x + 36, y, 186, 34)
+            badge = pygame.Rect(card.x + 36, y, 186, 32)
             pygame.draw.rect(surface, (18, 32, 30), badge, border_radius=8)
-            border_c = (104, 208, 196) if key_txt in ("P / ESC", "M", "Espacio / Shift") else (62, 102, 90)
+            border_c = (104, 208, 196) if key_txt in ("P / ESC", "M", "F11", "Espacio / Shift") else (62, 102, 90)
             pygame.draw.rect(surface, border_c, badge, 1, border_radius=8)
 
             k_surf = self.font_small.render(key_txt, True, COLOR_TEXT_PRIMARY)
@@ -1421,7 +1492,7 @@ class UIRenderer:
                 accent_color=accents[idx % len(accents)],
             )
 
-        hint = self.font_tiny.render("Espacio / Shift: Dash  ·  P / ESC: Continuar", True, COLOR_TEXT_MUTED)
+        hint = self.font_tiny.render("F11: Pantalla completa  ·  Espacio: Dash  ·  P / ESC: Continuar", True, COLOR_TEXT_MUTED)
         surface.blit(hint, hint.get_rect(center=(card.centerx, card.bottom - 22)))
         self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
 

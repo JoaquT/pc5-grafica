@@ -8,6 +8,8 @@ Incluye tolerancia total a fallos (`try / except`) para degradar suavemente al r
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import numpy as np
 import pygame
 
 from game.settings import (
@@ -19,6 +21,21 @@ from game.settings import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# =============================================================================
+# HOJAS DE SPRITES PERSONALIZADAS LIMPIAS Y CONSTANTES DE ESCALA EN PANTALLA
+# (Ajusta estos valores en píxeles para cambiar el tamaño en juego al instante)
+# =============================================================================
+CUSTOM_CLEAN_DIR = "assets/sprites/custom_clean"
+
+PLAYER_SPRITE_HEIGHT = 58          # Recomendado: ~52–58 px
+SHADOW_GHOST_SPRITE_HEIGHT = 64    # Fantasma común perseguidor (agrandado para máxima legibilidad)
+SHADOW_SHOOTER_SPRITE_HEIGHT = 76  # Fantasma tirador / "Voz" (más alto y estilizado)
+MINI_ECO_SPRITE_SIZE = 44          # Mini-Eco (agrandado para lectura rápida de sus 2 colores)
+ECO_VIRAL_SPRITE_SIZE = 74         # Eco Viral (agrandado manteniendo silueta flotante nítida)
+HELL_KNIGHT_SPRITE_HEIGHT = 114    # Hell Knight tanque (presencia imponente)
+BOSS_TIGER_SPRITE_SIZE = 154       # Tigre de Sombras (Jefe Final imponente)
+ILLUSION_TIGER_SPRITE_SIZE = 112   # Copias de "Los 3 Tigres" (~73% del jefe)
 
 # Color clave exacto del fondo de pasto y tierra en Mystic Woods Free 2.2
 _MW_GRASS_KEY = (80, 155, 102)
@@ -39,6 +56,10 @@ RGB_STATE_KEYS: tuple[tuple[bool, bool, bool], ...] = (
 # Color oscuro para enemigos pixel art sin canales RGB activos (legible sobre el suelo nocturno)
 DARK_SHADOW_SPRITE_TINT = (62, 66, 88)
 REPEAT_FLASH_SPRITE_TINT = (225, 58, 125)
+INTANGIBLE_BOSS_TINT = (156, 78, 245)
+INTANGIBLE_BOSS_ALPHA = 148
+WRONG_ORDER_BOSS_TINT = (255, 64, 116)
+CUSTOM_PLAYER_TINT = (232, 236, 248)
 
 
 def _scale_nearest(surface: pygame.Surface, scale: int) -> pygame.Surface:
@@ -70,23 +91,85 @@ def _key_out_color(surface: pygame.Surface, key_rgb: tuple[int, int, int], tol: 
     return out
 
 
-def _to_bright_grayscale(surface: pygame.Surface) -> pygame.Surface:
-    """Convierte un sprite pequeño a escala de grises luminosa para multiplicar por colores RGB vivos."""
-    w, h = surface.get_size()
-    out = pygame.Surface((w, h), pygame.SRCALPHA)
-    for y in range(h):
-        for x in range(w):
-            c = surface.get_at((x, y))
-            if c.a == 0:
-                continue
-            lum = int(0.299 * c.r + 0.587 * c.g + 0.114 * c.b)
-            # Preserva contornos oscuros nítidos y eleva el cuerpo para que R/G/B/Blanco vibren
-            if lum < 46:
-                v = max(14, int(lum * 0.72))
-            else:
-                v = min(255, int(lum * 1.48 + 46))
-            out.set_at((x, y), (v, v, v, c.a))
-    return out
+def _scale_nearest_size(surface: pygame.Surface, size: tuple[int, int]) -> pygame.Surface:
+    """Escala pixel art nítido a un tamaño exacto con pygame.transform.scale (nearest)."""
+    tw = max(1, int(size[0]))
+    th = max(1, int(size[1]))
+    if surface.get_size() == (tw, th):
+        return surface.copy()
+    return pygame.transform.scale(surface, (tw, th))
+
+
+def _boost_native_readability(
+    surface: pygame.Surface,
+    gain: float = 1.24,
+    lift: float = 14.0,
+    gamma: float = 0.86,
+) -> pygame.Surface:
+    """Realza suavemente brillo y medios tonos del pixel art nativo para destacar en la penumbra nocturna.
+
+    Se ejecuta una sola vez al cargar la hoja (vectorizado con numpy, 0 impacto en FPS) y preserva
+    los contornos más oscuros junto con los colores originales (lava, ojos cian, magia violeta).
+    """
+    rgb = pygame.surfarray.array3d(surface).astype(np.float32)
+    alpha = pygame.surfarray.array_alpha(surface)
+    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+
+    # Curva suave: conserva negros de contorno (< 22) y levanta medios tonos y luces
+    norm = np.clip(rgb / 255.0, 0.0, 1.0)
+    curved = (norm ** gamma) * 255.0 * gain + lift
+    outline_mask = (lum < 22.0)[:, :, None]
+    boosted = np.where(outline_mask, np.clip(rgb * 1.08 + 4.0, 0.0, 255.0), np.clip(curved, 0.0, 255.0))
+    val = boosted.astype(np.uint8)
+
+    out = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    out_rgb = pygame.surfarray.pixels3d(out)
+    out_rgb[:, :, :] = val
+    del out_rgb
+    out_a = pygame.surfarray.pixels_alpha(out)
+    out_a[:, :] = alpha
+    del out_a
+    return out.convert_alpha()
+
+
+def _to_bright_grayscale(surface: pygame.Surface, boost_dark: bool = False) -> pygame.Surface:
+    """Convierte un sprite/hoja a escala de grises de alto contraste (vectorizado con numpy).
+
+    Eleva la luminancia del cuerpo para que tintes G/B/Cian/Amarillo/Blanco brillen con claridad
+    incluso sobre sprites originalmente rojo lava (Hell Knight) o índigo oscuro (Tigre / Eco).
+    """
+    rgb = pygame.surfarray.array3d(surface).astype(np.float32)
+    alpha = pygame.surfarray.array_alpha(surface)
+    visible = alpha > 0
+
+    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    if boost_dark and np.any(visible):
+        # Estiramiento de contraste robusto para sprites oscuros o saturados en un solo canal
+        vis_lum = lum[visible]
+        hi = float(np.percentile(vis_lum, 95))
+        lo = float(np.percentile(vis_lum, 10))
+        span = max(24.0, hi - lo)
+        norm = np.clip((lum - lo) / span, 0.0, 1.0)
+        # Curva gamma < 1 para elevar medios tonos y mantener contornos nítidos
+        lifted = np.where(lum < max(22.0, lo * 0.85), np.clip(lum * 0.78, 18.0, 48.0), 92.0 + 163.0 * (norm ** 0.66))
+        val = np.clip(lifted, 0.0, 255.0).astype(np.uint8)
+    else:
+        val = np.where(
+            lum < 46.0,
+            np.clip(lum * 0.72, 14.0, 255.0),
+            np.clip(lum * 1.48 + 46.0, 0.0, 255.0),
+        ).astype(np.uint8)
+
+    out = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    out_rgb = pygame.surfarray.pixels3d(out)
+    out_rgb[:, :, 0] = val
+    out_rgb[:, :, 1] = val
+    out_rgb[:, :, 2] = val
+    del out_rgb
+    out_a = pygame.surfarray.pixels_alpha(out)
+    out_a[:, :] = alpha
+    del out_a
+    return out.convert_alpha()
 
 
 def _is_unlocked_region(sheet: pygame.Surface, rect: pygame.Rect) -> bool:
@@ -167,11 +250,35 @@ class SpriteAssets:
         self.dust_frames_dash: list[pygame.Surface] = []
         self.dust_frames_slam: list[pygame.Surface] = []
 
-        # Personajes pixel art
+        # Personajes pixel art (Mystic Woods + hojas personalizadas limpias)
+        self.custom_dir = PROJECT_ROOT / CUSTOM_CLEAN_DIR
+        self.custom_meta: dict[str, dict[str, object]] = {}
+        self.using_custom_player = False
+
         self.player_anims: dict[str, dict[str, list[pygame.Surface]]] = {}
         self.player_dash_ghosts: dict[str, dict[str, pygame.Surface]] = {}
         # slime_rgb_cache[scale][state_key][direction] -> list[pygame.Surface]
         self.slime_rgb_cache: dict[int, dict[object, dict[str, list[pygame.Surface]]]] = {}
+
+        # Caches pre-generados de las 4 hojas personalizadas (0 impacto en FPS):
+        # hell_knight_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.hell_knight_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        # eco_viral_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.eco_viral_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        # eco_viral_split_frames[dir_lr] -> list[pygame.Surface] (animación de ruptura fila 2)
+        self.eco_viral_split_frames: dict[str, list[pygame.Surface]] = {}
+        # mini_eco_cache[state_key][dir_lr] -> list[pygame.Surface] (fila 3: 4 sombras / 4 colores)
+        self.mini_eco_cache: dict[object, dict[str, list[pygame.Surface]]] = {}
+        # boss_tiger_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.boss_tiger_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        # illusion_tiger_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.illusion_tiger_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        # shadow_ghost_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.shadow_ghost_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        self.shadow_ghost_death_frames: dict[str, list[pygame.Surface]] = {}
+        # shadow_shooter_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.shadow_shooter_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        self.shadow_shooter_death_frames: dict[str, list[pygame.Surface]] = {}
 
         self._load_all()
 
@@ -188,8 +295,40 @@ class SpriteAssets:
         return "idle" in self.player_anims and "walk" in self.player_anims
 
     @property
+    def has_custom_player(self) -> bool:
+        return self.using_custom_player and "dash" in self.player_anims and "shoot" in self.player_anims
+
+    @property
     def has_slime(self) -> bool:
         return self.pixel_scale in self.slime_rgb_cache
+
+    @property
+    def has_hell_knight(self) -> bool:
+        return (False, False, False) in self.hell_knight_cache
+
+    @property
+    def has_eco_viral(self) -> bool:
+        return (False, False, False) in self.eco_viral_cache
+
+    @property
+    def has_mini_eco(self) -> bool:
+        return (False, False, False) in self.mini_eco_cache
+
+    @property
+    def has_boss_tiger(self) -> bool:
+        return (False, False, False) in self.boss_tiger_cache
+
+    @property
+    def has_illusion_tiger(self) -> bool:
+        return (False, False, False) in self.illusion_tiger_cache
+
+    @property
+    def has_shadow_ghost(self) -> bool:
+        return (False, False, False) in self.shadow_ghost_cache
+
+    @property
+    def has_shadow_shooter(self) -> bool:
+        return (False, False, False) in self.shadow_shooter_cache
 
     @property
     def has_dust(self) -> bool:
@@ -218,13 +357,21 @@ class SpriteAssets:
         return _apply_tint(scaled, tn)
 
     def _load_all(self) -> None:
-        if not self.base_dir.is_dir():
-            return
-        self._load_floor_and_decor()
-        self._load_objects()
-        self._load_dust()
-        self._load_player()
-        self._load_slime()
+        if self.base_dir.is_dir():
+            self._load_floor_and_decor()
+            self._load_objects()
+            self._load_dust()
+            self._load_player()
+            self._load_slime()
+        # Cargar las hojas personalizadas limpias (con tolerancia a fallos sobre Mystic Woods)
+        self._load_custom_metadata()
+        self._load_custom_player()
+        self._load_custom_hell_knight()
+        self._load_custom_eco_viral()
+        self._load_custom_mini_eco()
+        self._load_custom_boss_tiger()
+        self._load_custom_shadow_ghost()
+        self._load_custom_shadow_shooter()
 
     def _load_floor_and_decor(self) -> None:
         # 1. Pasto base (16x16 -> 48x48)
@@ -506,6 +653,470 @@ class SpriteAssets:
                 for d, flist in scaled_gray.items()
             }
             self.slime_rgb_cache[sc] = by_state
+
+    def _load_custom_metadata(self) -> None:
+        meta_path = self.custom_dir / "metadata.json"
+        if not meta_path.is_file():
+            return
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            sheets = data.get("sheets")
+            if isinstance(sheets, dict):
+                self.custom_meta = sheets
+        except (OSError, ValueError, TypeError):
+            self.custom_meta = {}
+
+    def _load_custom_image(self, filename: str) -> pygame.Surface | None:
+        path = self.custom_dir / filename
+        if not path.is_file():
+            return None
+        try:
+            surf = pygame.image.load(str(path)).convert_alpha()
+            self.loaded_files.append(f"{CUSTOM_CLEAN_DIR}/{filename}")
+            return surf
+        except (pygame.error, OSError):
+            return None
+
+    def _slice_custom_grid(
+        self,
+        sheet: pygame.Surface,
+        rows: int,
+        cols: int,
+        cell_w: int,
+        cell_h: int,
+        target_scale: float = 1.0,
+    ) -> list[list[pygame.Surface]]:
+        sw, sh = sheet.get_size()
+        if cell_w <= 0 or cell_h <= 0 or sw < cols * cell_w or sh < rows * cell_h:
+            return []
+        need_scale = abs(target_scale - 1.0) > 0.015
+        out_w = max(1, int(round(cell_w * target_scale)))
+        out_h = max(1, int(round(cell_h * target_scale)))
+        grid: list[list[pygame.Surface]] = []
+        for r in range(rows):
+            row_frames: list[pygame.Surface] = []
+            for c in range(cols):
+                frame = sheet.subsurface(pygame.Rect(c * cell_w, r * cell_h, cell_w, cell_h)).copy()
+                if need_scale:
+                    frame = _scale_nearest_size(frame, (out_w, out_h))
+                row_frames.append(frame)
+            grid.append(row_frames)
+        return grid
+
+    def _sheet_scale_ratio(self, key: str, target_px: int, fallback_canonical: int) -> tuple[int, int, int, int, float]:
+        info = self.custom_meta.get(key, {})
+        rows = int(info.get("rows", 4))
+        cols = int(info.get("cols", 4))
+        cell_w = int(info.get("cell_w", 0))
+        cell_h = int(info.get("cell_h", 0))
+        canon = int(info.get("canonical_body_px", fallback_canonical))
+        scale = float(target_px) / float(max(1, canon))
+        return rows, cols, cell_w, cell_h, scale
+
+    def _build_rgb_row_cache(
+        self,
+        native_rows: list[list[pygame.Surface]],
+        gray_rows: list[list[pygame.Surface]],
+        extra_tints: dict[str, tuple[int, int, int]] | None = None,
+        intangible_alpha: int | None = None,
+    ) -> dict[object, dict[int, dict[str, list[pygame.Surface]]]]:
+        """Pre-genera todas las combinaciones RGB + variantes especiales (izq/der) una sola vez."""
+        cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        n_rows = len(native_rows)
+
+        # Estado sin color RGB activo: conserva el pixel art original (con ligero balance nocturno)
+        native_by_row: dict[int, dict[str, list[pygame.Surface]]] = {}
+        for r in range(n_rows):
+            right_list = native_rows[r]
+            left_list = [pygame.transform.flip(f, True, False) for f in right_list]
+            native_by_row[r] = {"right": right_list, "left": left_list}
+        cache[(False, False, False)] = native_by_row
+
+        # Pre-espejar la base en escala de grises de alto contraste una vez
+        gray_lr: dict[int, dict[str, list[pygame.Surface]]] = {}
+        for r in range(n_rows):
+            g_right = gray_rows[r]
+            g_left = [pygame.transform.flip(f, True, False) for f in g_right]
+            gray_lr[r] = {"right": g_right, "left": g_left}
+
+        # Combinaciones RGB activas (R, G, B, Amarillo, Cian, Magenta, Blanco)
+        for rgb_key in RGB_STATE_KEYS:
+            if rgb_key == (False, False, False):
+                continue
+            r_on, g_on, b_on = rgb_key
+            tint = compute_additive_color(r_on, g_on, b_on)
+            by_row: dict[int, dict[str, list[pygame.Surface]]] = {}
+            for r in range(n_rows):
+                by_row[r] = {
+                    "right": [_apply_tint(f, tint) for f in gray_lr[r]["right"]],
+                    "left": [_apply_tint(f, tint) for f in gray_lr[r]["left"]],
+                }
+            cache[rgb_key] = by_row
+
+        # Variantes especiales (castigo por repetición, destello blanco, intangible, etc.)
+        if extra_tints:
+            for state_name, tint in extra_tints.items():
+                by_row = {}
+                for r in range(n_rows):
+                    r_frames = [_apply_tint(f, tint) for f in gray_lr[r]["right"]]
+                    l_frames = [_apply_tint(f, tint) for f in gray_lr[r]["left"]]
+                    if state_name == "intangible" and intangible_alpha is not None:
+                        for surf in r_frames:
+                            surf.set_alpha(intangible_alpha)
+                        for surf in l_frames:
+                            surf.set_alpha(intangible_alpha)
+                    by_row[r] = {"right": r_frames, "left": l_frames}
+                cache[state_name] = by_row
+
+        return cache
+
+    def _load_custom_player(self) -> None:
+        sheet = self._load_custom_image("player.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("player", PLAYER_SPRITE_HEIGHT, 56)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        grid = self._slice_custom_grid(sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(grid) < 4:
+            return
+
+        row_keys = ("idle", "walk", "dash", "shoot")
+        anims: dict[str, dict[str, list[pygame.Surface]]] = {}
+        for r_idx, anim_name in enumerate(row_keys):
+            right_frames = [_apply_tint(f, CUSTOM_PLAYER_TINT) for f in grid[r_idx]]
+            left_frames = [pygame.transform.flip(f, True, False) for f in right_frames]
+            anims[anim_name] = {
+                "right": right_frames,
+                "left": left_frames,
+                "down": right_frames,
+                "up": right_frames,
+            }
+
+        self.player_anims = anims
+        self.player_cell_size = right_frames[0].get_size()
+        self.using_custom_player = True
+
+        # Estelas translúcidas R/G/B del Dash usando el frame dinámico de la fila 2 (dash)
+        channel_tints = {
+            "r": (255, 80, 80),
+            "g": (72, 245, 128),
+            "b": (88, 162, 255),
+        }
+        self.player_dash_ghosts = {}
+        for direction in ("right", "left"):
+            dash_frame = anims["dash"][direction][min(1, len(anims["dash"][direction]) - 1)]
+            base_gray = _to_bright_grayscale(dash_frame, boost_dark=True)
+            self.player_dash_ghosts[direction] = {
+                ch_key: _apply_tint(base_gray, col)
+                for ch_key, col in channel_tints.items()
+            }
+        self.player_dash_ghosts["down"] = self.player_dash_ghosts["right"]
+        self.player_dash_ghosts["up"] = self.player_dash_ghosts["right"]
+
+    def _load_custom_hell_knight(self) -> None:
+        sheet = self._load_custom_image("hell_knight.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("hell_knight", HELL_KNIGHT_SPRITE_HEIGHT, 92)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.22, lift=12.0, gamma=0.88)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(native_grid) < 4:
+            return
+        self.hell_knight_cache = self._build_rgb_row_cache(
+            native_grid,
+            gray_grid,
+            extra_tints={
+                "dark_flash": REPEAT_FLASH_SPRITE_TINT,
+                "white_flash": (255, 255, 255),
+            },
+        )
+
+    def _load_custom_eco_viral(self) -> None:
+        sheet = self._load_custom_image("eco_viral.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("eco_viral", ECO_VIRAL_SPRITE_SIZE, 60)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.24, lift=16.0, gamma=0.84)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(native_grid) < 3:
+            return
+        self.eco_viral_cache = self._build_rgb_row_cache(
+            native_grid,
+            gray_grid,
+            extra_tints={
+                "dark_flash": REPEAT_FLASH_SPRITE_TINT,
+                "white_flash": (255, 255, 255),
+            },
+        )
+        # Frames de ruptura/división (fila 2) listos para reproducir al nacer los 2 Mini-Ecos
+        split_right = native_grid[2]
+        split_left = [pygame.transform.flip(f, True, False) for f in split_right]
+        self.eco_viral_split_frames = {"right": split_right, "left": split_left}
+
+    def _load_custom_mini_eco(self) -> None:
+        sheet = self._load_custom_image("mini_eco.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("mini_eco", MINI_ECO_SPRITE_SIZE, 34)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.28, lift=18.0, gamma=0.82)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if not native_grid or len(native_grid[0]) < 8:
+            return
+
+        # 0..3: 4 sombras pequeñas animadas (estado sin canales RGB)
+        shadow_right = native_grid[0][:4]
+        shadow_left = [pygame.transform.flip(f, True, False) for f in shadow_right]
+
+        # 4..7: 4 Mini-Ecos brillantes en escala de grises de alto contraste para teñido RGB nítido
+        colored_gray_right = gray_grid[0][4:8]
+        colored_gray_left = [pygame.transform.flip(f, True, False) for f in colored_gray_right]
+
+        cache: dict[object, dict[str, list[pygame.Surface]]] = {
+            (False, False, False): {"right": shadow_right, "left": shadow_left},
+        }
+        for rgb_key in RGB_STATE_KEYS:
+            if rgb_key == (False, False, False):
+                continue
+            r_on, g_on, b_on = rgb_key
+            tint = compute_additive_color(r_on, g_on, b_on)
+            cache[rgb_key] = {
+                "right": [_apply_tint(f, tint) for f in colored_gray_right],
+                "left": [_apply_tint(f, tint) for f in colored_gray_left],
+            }
+        cache["dark_flash"] = {
+            "right": [_apply_tint(f, REPEAT_FLASH_SPRITE_TINT) for f in colored_gray_right],
+            "left": [_apply_tint(f, REPEAT_FLASH_SPRITE_TINT) for f in colored_gray_left],
+        }
+        self.mini_eco_cache = cache
+
+    def _load_custom_boss_tiger(self) -> None:
+        sheet = self._load_custom_image("boss_tiger.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("boss_tiger", BOSS_TIGER_SPRITE_SIZE, 126)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.34, lift=18.0, gamma=0.80)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(native_grid) < 4:
+            return
+
+        self.boss_tiger_cache = self._build_rgb_row_cache(
+            native_grid,
+            gray_grid,
+            extra_tints={
+                "white_flash": (255, 255, 255),
+                "wrong_flash": WRONG_ORDER_BOSS_TINT,
+                "intangible": INTANGIBLE_BOSS_TINT,
+                "death_r": (255, 76, 76),
+                "death_g": (68, 245, 118),
+                "death_b": (82, 152, 255),
+            },
+            intangible_alpha=INTANGIBLE_BOSS_ALPHA,
+        )
+
+        # Pre-cachear copias a menor escala para la fase "Los 3 Tigres" (solo filas 0..2 necesarias)
+        _, _, _, _, ill_scale = self._sheet_scale_ratio("boss_tiger", ILLUSION_TIGER_SPRITE_SIZE, 126)
+        ill_native = self._slice_custom_grid(bright_native, 3, cols, cell_w, cell_h, target_scale=ill_scale)
+        ill_gray = self._slice_custom_grid(gray_sheet, 3, cols, cell_w, cell_h, target_scale=ill_scale)
+        if len(ill_native) >= 3:
+            self.illusion_tiger_cache = self._build_rgb_row_cache(
+                ill_native,
+                ill_gray,
+                extra_tints={"white_flash": (255, 255, 255)},
+            )
+
+    def _load_custom_shadow_ghost(self) -> None:
+        sheet = self._load_custom_image("shadow_ghost.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("shadow_ghost", SHADOW_GHOST_SPRITE_HEIGHT, 50)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.34, lift=20.0, gamma=0.80)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(native_grid) < 4 or len(native_grid[3]) < 4:
+            return
+        self.shadow_ghost_cache = self._build_rgb_row_cache(
+            native_grid,
+            gray_grid,
+            extra_tints={
+                "dark_flash": REPEAT_FLASH_SPRITE_TINT,
+                "white_flash": (255, 255, 255),
+            },
+        )
+        # Frames 1..3 de la fila 3 para la disolución en humo oscuro al ser purificado
+        death_right = native_grid[3][1:4]
+        death_left = [pygame.transform.flip(f, True, False) for f in death_right]
+        self.shadow_ghost_death_frames = {"right": death_right, "left": death_left}
+
+    def _load_custom_shadow_shooter(self) -> None:
+        sheet = self._load_custom_image("shadow_shooter.png")
+        if sheet is None:
+            return
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("shadow_shooter", SHADOW_SHOOTER_SPRITE_HEIGHT, 60)
+        if cell_w <= 0 or cell_h <= 0:
+            cell_w = sheet.get_width() // max(1, cols)
+            cell_h = sheet.get_height() // max(1, rows)
+        bright_native = _boost_native_readability(sheet, gain=1.32, lift=18.0, gamma=0.82)
+        gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
+        native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
+        gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
+        if len(native_grid) < 4 or len(native_grid[3]) < 4:
+            return
+        self.shadow_shooter_cache = self._build_rgb_row_cache(
+            native_grid,
+            gray_grid,
+            extra_tints={
+                "dark_flash": REPEAT_FLASH_SPRITE_TINT,
+                "white_flash": (255, 255, 255),
+            },
+        )
+        # Frames 1..3 de la fila 3 para la dispersión en humo arcano al morir
+        death_right = native_grid[3][1:4]
+        death_left = [pygame.transform.flip(f, True, False) for f in death_right]
+        self.shadow_shooter_death_frames = {"right": death_right, "left": death_left}
+
+    def get_shadow_ghost_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.shadow_ghost_cache.get(state_key) or self.shadow_ghost_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_shadow_ghost_death_frames(self, facing_right: bool) -> list[pygame.Surface]:
+        return self.shadow_ghost_death_frames.get("right" if facing_right else "left", [])
+
+    def get_shadow_shooter_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.shadow_shooter_cache.get(state_key) or self.shadow_shooter_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_shadow_shooter_death_frames(self, facing_right: bool) -> list[pygame.Surface]:
+        return self.shadow_shooter_death_frames.get("right" if facing_right else "left", [])
+
+    def get_hell_knight_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.hell_knight_cache.get(state_key) or self.hell_knight_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_eco_viral_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.eco_viral_cache.get(state_key) or self.eco_viral_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_eco_viral_split_frames(self, facing_right: bool) -> list[pygame.Surface]:
+        return self.eco_viral_split_frames.get("right" if facing_right else "left", [])
+
+    def get_mini_eco_frame(
+        self,
+        state_key: object,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_dir = self.mini_eco_cache.get(state_key) or self.mini_eco_cache.get((False, False, False))
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_boss_tiger_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.boss_tiger_cache.get(state_key) or self.boss_tiger_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
+
+    def get_illusion_tiger_frame(
+        self,
+        state_key: object,
+        row: int,
+        facing_right: bool,
+        frame_index: int,
+    ) -> pygame.Surface | None:
+        by_row = self.illusion_tiger_cache.get(state_key) or self.illusion_tiger_cache.get((False, False, False))
+        if not by_row:
+            return None
+        by_dir = by_row.get(row) or by_row.get(0)
+        if not by_dir:
+            return None
+        frames = by_dir["right" if facing_right else "left"]
+        return frames[frame_index % len(frames)] if frames else None
 
     def get_slime_frame(
         self,

@@ -27,6 +27,9 @@ MIN_REPEAT_INTERVAL = 0.04
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MUSIC_DIR = PROJECT_ROOT / "assets" / "music"
 MUSIC_EXTENSIONS = (".ogg", ".mp3", ".wav")
+CUSTOM_MUSIC_TRACKS: dict[str, Path] = {
+    "ronda1_action": PROJECT_ROOT / "Ninja Adventure - Asset Pack" / "Audio" / "Musics" / "34  - Fight.ogg",
+}
 
 
 def pre_init_audio() -> bool:
@@ -1054,8 +1057,11 @@ class SoundManager:
         self._music_gen_thread.start()
 
     def _resolve_music_path(self, track_name: str) -> Path | None:
-        """Busca `<track_name>.ogg`, `.mp3` o `.wav` en `assets/music/`."""
+        """Busca primero rutas personalizadas y luego `<track_name>.ogg/.mp3/.wav` en `assets/music/`."""
         try:
+            custom_path = CUSTOM_MUSIC_TRACKS.get(track_name)
+            if custom_path is not None and custom_path.is_file():
+                return custom_path
             if not self.music_dir.is_dir():
                 return None
             for ext in MUSIC_EXTENSIONS:
