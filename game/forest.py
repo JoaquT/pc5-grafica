@@ -21,6 +21,7 @@ from game.settings import (
     FOREST_FLOOR_PATCH_COUNT,
     FOREST_TRUNK_COLOR,
     HUD_HEIGHT,
+    INTERIOR_TREES_COLLIDE,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     TREE_CANOPY_ALPHA_NEAR,
@@ -67,7 +68,7 @@ class Tree:
         self.radius = trunk_radius  # Alias para compatibilidad con colisiones circulares
         self.canopy_radius = canopy_radius
         self.is_perimeter = is_perimeter
-        self.has_collision = not is_perimeter
+        self.has_collision = (not is_perimeter) and INTERIOR_TREES_COLLIDE
 
         self.current_alpha: float = float(TREE_CANOPY_ALPHA_NORMAL)
         self._applied_alpha: int = -1
@@ -478,9 +479,9 @@ class ForestEnvironment:
             if math.hypot(x - pillar.x, y - pillar.y) < pillar.radius + trunk_r + 102.0:
                 return False
 
-        # 4. Separación suficiente entre troncos para que el jugador y el jefe nunca se traben
+        # 4. Separación amplia entre árboles decorativos para mantener el bosque despejado
         for other in trees:
-            min_gap = trunk_r + other.trunk_radius + 94.0
+            min_gap = trunk_r + other.trunk_radius + 170.0
             if (x - other.x) ** 2 + (y - other.y) ** 2 < min_gap * min_gap:
                 return False
 
@@ -795,6 +796,8 @@ class ForestEnvironment:
         return floor.convert()
 
     def is_clear_of_trees(self, x: float, y: float, radius: float, extra_pad: float = 14.0) -> bool:
+        if not INTERIOR_TREES_COLLIDE:
+            return True
         for tree in self.interior_trees:
             min_d = tree.trunk_radius + radius + extra_pad
             if (x - tree.x) ** 2 + (y - tree.y) ** 2 < min_d * min_d:

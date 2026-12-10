@@ -1,4 +1,4 @@
-"""Motor principal del juego: bucle, cámara 2D, fases, colisiones, audio y renderizado."""
+"""Motor principal del juego: bucle, cámara 2D, 2 Rondas, colisiones, audio y renderizado."""
 
 from __future__ import annotations
 
@@ -8,7 +8,19 @@ import pygame
 
 from game.camera import Camera
 from game.effects import FloatingText, LightFlare, LightingSystem, Particle, Shockwave, spawn_burst
-from game.entities import Boss, Bullet, Enemy, Player, PrismPillar, RumorPuddle
+from game.entities import (
+    Boss,
+    Bullet,
+    Enemy,
+    JumperEnemy,
+    Player,
+    PrismPillar,
+    RainbowOrb,
+    RumorPuddle,
+    ShadowBarrier,
+    ShadowSpikeZone,
+    hsv_color,
+)
 from game.forest import ForestEnvironment
 from game.settings import (
     ARENA_BOTTOM,
@@ -30,13 +42,21 @@ from game.settings import (
     DAMAGE_VIGNETTE_DURATION,
     ENEMY_LIT_LIGHT_RADIUS,
     ENEMY_RADIUS,
+    ENEMY_SCORES,
     FPS,
     FRAGMENT_BULLET_SPEED,
     FRAGMENT_LIGHT_RADIUS,
     FRAGMENT_MAX_DISTANCE,
+    JUMPER_SLAM_RADIUS,
+    JUMPER_SPEED,
     MAX_ACTIVE_PUDDLES,
+    MAX_CONCURRENT_ENEMIES,
+    MAX_CONCURRENT_HELL_KNIGHTS,
+    MAX_CONCURRENT_VIRAL_ECHOES,
     MAX_DT,
     MAX_GAME_TIME,
+    MINI_ECHO_SPLIT_IMPULSE,
+    MIRROR_COUNT,
     NIGHT_TINT_COLOR,
     PILLAR_LIGHT_RADIUS,
     PLAYER_FLASHLIGHT_HALF_ANGLE,
@@ -45,22 +65,27 @@ from game.settings import (
     PRISM_KILL_ENERGY_REFUND,
     PRISM_PILLAR_RADIUS,
     PUDDLE_PLAYER_SLOW_FACTOR,
+    RAINBOW_DURATION,
+    RAINBOW_INVULN_DURATION,
+    RAINBOW_SPAWN_INTERVAL_MAX,
+    RAINBOW_SPAWN_INTERVAL_MIN,
+    ROUND1_CARRIER_SPEED,
+    ROUND1_INITIAL_SPAWN,
+    ROUND1_MINI_ECHO_SPEED,
+    ROUND1_NAME,
+    ROUND1_SHADOW_SPEED,
+    ROUND1_SPAWN_INTERVAL_MIN,
+    ROUND1_SPAWN_INTERVAL_START,
+    ROUND1_TARGET_SCORE,
+    ROUND1_VIRAL_SPEED,
+    ROUND1_VOICE_SPEED,
+    ROUND1_ZIGZAG_SPEED,
+    ROUND2_NAME,
+    SCORE_BONUS_CHAIN_OR_RAINBOW,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SPAWN_OFFSCREEN_MAX,
     SPAWN_OFFSCREEN_MIN,
-    WAVE_1_COUNT,
-    WAVE_1_ENEMY_SPEED,
-    WAVE_1_INITIAL_SPAWN,
-    WAVE_1_NAME,
-    WAVE_1_SPAWN_INTERVAL,
-    WAVE_2_COUNT,
-    WAVE_2_ENEMY_SPEED,
-    WAVE_2_INITIAL_SPAWN,
-    WAVE_2_NAME,
-    WAVE_2_RANGED_SPEED,
-    WAVE_2_SPAWN_INTERVAL,
-    WAVE_2_ZIGZAG_SPEED,
     WHITE_EXPLOSION_LIGHT_RADIUS,
     WINDOW_TITLE,
     WORLD_HEIGHT,
@@ -99,7 +124,7 @@ class Game:
         self.ui = UIRenderer()
         self.sound = SoundManager(master_volume=AUDIO_MASTER_VOLUME)
 
-        # Superficies del tamaño estricto del viewport (960x640) para mantener 60 FPS
+        # Superficies del tamaño estricto del viewport para mantener 60 FPS constantes
         self.world_surface = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
         self.lighting = LightingSystem(SCREEN_WIDTH, SCREEN_HEIGHT)
         self.camera = Camera()
@@ -121,6 +146,9 @@ class Game:
         self.enemy_bullets: list[Bullet] = []
         self.enemies: list[Enemy] = []
         self.puddles: list[RumorPuddle] = []
+        self.rainbow_orbs: list[RainbowOrb] = []
+        self.spike_zones: list[ShadowSpikeZone] = []
+        self.barriers: list[ShadowBarrier] = []
         self.boss: Boss | None = None
         self.particles: list[Particle] = []
         self.shockwaves: list[Shockwave] = []
@@ -128,10 +156,13 @@ class Game:
         self.light_flares: list[LightFlare] = []
 
         self.time_remaining = MAX_GAME_TIME
-        self.phase = 1
-        self.phase_name = WAVE_1_NAME
-        self.spawn_queue: list[tuple[float, str]] = []
+        self.round_num = 1
+        self.phase_name = ROUND1_NAME
+        self.score = 0
         self.spawn_timer = 0.0
+        self.rainbow_carrier_timer = random.uniform(
+            RAINBOW_SPAWN_INTERVAL_MIN, RAINBOW_SPAWN_INTERVAL_MAX
+        )
         self.purified_count = 0
         self.defeat_reason = ""
         self.victory_reason = ""
@@ -144,22 +175,34 @@ class Game:
         self.banner_title = ""
         self.banner_subtitle = ""
         self.banner_timer = 0.0
-        self.banner_duration = 2.1
+        self.banner_duration = 2.2
 
-        # Música ambiental del menú y bosque (silenciosa si aún no existen archivos)
+        # Música ambiental del menú y bosque
         self.sound.play_music("bosque")
 
     def _build_prism_pillars(self) -> list[PrismPillar]:
-        """Distribuye 6 pilares prismáticos equilibrados por el mapa de 1800x1200."""
+        """Distribuye 8–10 espejos prismáticos con ángulos verticales, horizontales y diagonales."""
         cx = WORLD_WIDTH * 0.5
         cy = WORLD_HEIGHT * 0.5
+        specs: list[tuple[float, float, float]] = [
+            # 4 espejos diagonales rodeando el claro central
+            (cx - 320.0, cy - 205.0, -math.pi / 4.0),
+            (cx + 320.0, cy - 205.0, math.pi / 4.0),
+            (cx - 320.0, cy + 205.0, math.pi / 4.0),
+            (cx + 320.0, cy + 205.0, -math.pi / 4.0),
+            # 2 espejos verticales en los flancos izquierdo y derecho
+            (cx - 655.0, cy, math.pi / 2.0),
+            (cx + 655.0, cy, math.pi / 2.0),
+            # 4 espejos horizontales en zona norte y sur
+            (cx - 365.0, cy - 410.0, 0.0),
+            (cx + 365.0, cy - 410.0, 0.0),
+            (cx - 365.0, cy + 410.0, 0.0),
+            (cx + 365.0, cy + 410.0, 0.0),
+        ]
+        count = max(1, min(len(specs), MIRROR_COUNT))
         return [
-            PrismPillar(cx - 320.0, cy - 235.0, radius=PRISM_PILLAR_RADIUS, rotation=-math.pi / 2.0),
-            PrismPillar(cx + 320.0, cy - 235.0, radius=PRISM_PILLAR_RADIUS, rotation=math.radians(-30)),
-            PrismPillar(cx - 320.0, cy + 235.0, radius=PRISM_PILLAR_RADIUS, rotation=math.radians(150)),
-            PrismPillar(cx + 320.0, cy + 235.0, radius=PRISM_PILLAR_RADIUS, rotation=math.radians(30)),
-            PrismPillar(cx - 590.0, cy, radius=PRISM_PILLAR_RADIUS, rotation=math.pi),
-            PrismPillar(cx + 590.0, cy, radius=PRISM_PILLAR_RADIUS, rotation=0.0),
+            PrismPillar(x, y, radius=PRISM_PILLAR_RADIUS, rotation=rot)
+            for x, y, rot in specs[:count]
         ]
 
     def start_new_game(self) -> None:
@@ -173,6 +216,9 @@ class Game:
         self.enemy_bullets.clear()
         self.enemies.clear()
         self.puddles.clear()
+        self.rainbow_orbs.clear()
+        self.spike_zones.clear()
+        self.barriers.clear()
         self.boss = None
         self.particles.clear()
         self.shockwaves.clear()
@@ -182,6 +228,7 @@ class Game:
         self.time_remaining = MAX_GAME_TIME
         self.sim_time = 0.0
         self.pause_index = 0
+        self.score = 0
         self.purified_count = 0
         self.defeat_reason = ""
         self.victory_reason = ""
@@ -190,15 +237,18 @@ class Game:
         self.hitstop_timer = 0.0
         self.arena_flash_timer = 0.0
         self.damage_vignette_timer = 0.0
+        self.rainbow_carrier_timer = random.uniform(
+            RAINBOW_SPAWN_INTERVAL_MIN, RAINBOW_SPAWN_INTERVAL_MAX
+        )
 
         self.sound.set_music_pause(False)
-        self.sound.play_music("bosque")
-        self._start_phase(1)
+        self.sound.play_music("ronda1_action", fade_ms=400)
+        self._start_round_1()
 
     def _trigger_shake(self, duration: float, intensity: float) -> None:
         self.camera.trigger_shake(duration, intensity)
 
-    def _show_banner(self, title: str, subtitle: str, duration: float = 2.2) -> None:
+    def _show_banner(self, title: str, subtitle: str, duration: float = 2.3) -> None:
         self.banner_title = title
         self.banner_subtitle = subtitle
         self.banner_duration = duration
@@ -210,14 +260,14 @@ class Game:
                 return False
         return self.forest.is_clear_of_trees(x, y, radius, extra_pad=16.0)
 
-    def _spawn_pos_outside_camera(self, min_dist_from_player: float = 310.0) -> tuple[float, float]:
+    def _spawn_pos_outside_camera(self, min_dist_from_player: float = 340.0) -> tuple[float, float]:
         """Elige un punto justo fuera del rectángulo visible de la cámara dentro del mapa."""
-        pad = ENEMY_RADIUS + 18.0
+        pad = ENEMY_RADIUS + 26.0
         vis = self.camera.visible_world_rect()
-        vis_padded = vis.inflate(24, 24)
+        vis_padded = vis.inflate(28, 28)
 
         sides = ["top", "bottom", "left", "right"]
-        for _ in range(32):
+        for _ in range(36):
             side = random.choice(sides)
             margin_out = random.uniform(SPAWN_OFFSCREEN_MIN, SPAWN_OFFSCREEN_MAX)
             if side == "top":
@@ -240,111 +290,330 @@ class Game:
                 continue
             if math.hypot(x - self.player.x, y - self.player.y) < min_dist_from_player:
                 continue
-            if not self._is_clear_of_obstacles(x, y, ENEMY_RADIUS):
+            if not self._is_clear_of_obstacles(x, y, ENEMY_RADIUS + 10.0):
                 continue
             return x, y
 
-        # Respaldo: anillo a distancia media alrededor del jugador dentro del mundo
-        for _ in range(20):
+        # Respaldo: anillo a distancia segura en el mapa
+        for _ in range(24):
             ang = random.uniform(0.0, math.tau)
-            dist = random.uniform(460.0, 580.0)
+            dist = random.uniform(520.0, 680.0)
             x = max(ARENA_LEFT + pad, min(ARENA_RIGHT - pad, self.player.x + math.cos(ang) * dist))
             y = max(ARENA_TOP + pad, min(ARENA_BOTTOM - pad, self.player.y + math.sin(ang) * dist))
-            if not vis.collidepoint(int(x), int(y)) and self._is_clear_of_obstacles(x, y, ENEMY_RADIUS):
+            if not vis.collidepoint(int(x), int(y)) and self._is_clear_of_obstacles(x, y, ENEMY_RADIUS + 10.0):
                 return x, y
-        return max(ARENA_LEFT + pad, min(ARENA_RIGHT - pad, self.player.x + 480.0)), self.player.y
 
-    def _spawn_enemy(self, speed: float, behavior: str) -> None:
+        # Respaldo final en esquina más lejana al jugador
+        corners = [
+            (ARENA_LEFT + 70.0, ARENA_TOP + 70.0),
+            (ARENA_RIGHT - 70.0, ARENA_TOP + 70.0),
+            (ARENA_LEFT + 70.0, ARENA_BOTTOM - 70.0),
+            (ARENA_RIGHT - 70.0, ARENA_BOTTOM - 70.0),
+        ]
+        return max(corners, key=lambda pt: math.hypot(pt[0] - self.player.x, pt[1] - self.player.y))
+
+    def _spawn_enemy(self, behavior: str) -> None:
         sx, sy = self._spawn_pos_outside_camera()
-        enemy = Enemy(sx, sy, speed=speed, behavior=behavior)
-        self.enemies.append(enemy)
-        self.shockwaves.append(Shockwave(sx, sy, 4, 34, (120, 128, 165), lifetime=0.35, width=2))
+        if behavior == "jumper":
+            enemy: Enemy = JumperEnemy(sx, sy, speed=JUMPER_SPEED)
+            ring_col = (255, 110, 130)
+        elif behavior == "carrier":
+            enemy = Enemy(sx, sy, speed=ROUND1_CARRIER_SPEED, behavior="carrier")
+            ring_col = (255, 218, 72)
+        elif behavior == "viral":
+            enemy = Enemy(sx, sy, speed=ROUND1_VIRAL_SPEED, behavior="viral")
+            ring_col = (108, 250, 212)
+        elif behavior == "voice":
+            enemy = Enemy(sx, sy, speed=ROUND1_VOICE_SPEED, behavior="voice")
+            ring_col = (200, 95, 245)
+        elif behavior == "zigzag":
+            enemy = Enemy(sx, sy, speed=ROUND1_ZIGZAG_SPEED, behavior="zigzag")
+            ring_col = (235, 175, 105)
+        else:
+            enemy = Enemy(sx, sy, speed=ROUND1_SHADOW_SPEED, behavior="chase")
+            ring_col = (120, 128, 165)
 
-    def _heal_between_waves(self) -> None:
+        self.enemies.append(enemy)
+        self.shockwaves.append(Shockwave(sx, sy, 4, 38, ring_col, lifetime=0.35, width=2))
+
+    def _spawn_viral_split(self, parent: Enemy) -> None:
+        """Divide un Eco Viral en 2 Mini-Ecos veloces pre-cargados con 2 colores distintos."""
+        self.sound.play("viral_split")
+        base_ang = parent.facing_angle + math.pi * 0.5
+        # Asegurar pares de colores primarios variados (Amarillo, Cian o Magenta)
+        all_pairs = [("r", "g"), ("g", "b"), ("r", "b")]
+        chosen_pairs = random.sample(all_pairs, 2)
+
+        for idx, sign in enumerate((-1.0, 1.0)):
+            ang = base_ang + (0.0 if sign > 0 else math.pi) + random.uniform(-0.22, 0.22)
+            nx = math.cos(ang)
+            ny = math.sin(ang)
+            mx = max(ARENA_LEFT + 22.0, min(ARENA_RIGHT - 22.0, parent.x + nx * 16.0))
+            my = max(ARENA_TOP + 22.0, min(ARENA_BOTTOM - 22.0, parent.y + ny * 16.0))
+            mini = Enemy(
+                mx,
+                my,
+                speed=ROUND1_MINI_ECHO_SPEED,
+                behavior="mini_echo",
+                preloaded_channels=chosen_pairs[idx],
+            )
+            mini.vx = nx * MINI_ECHO_SPLIT_IMPULSE
+            mini.vy = ny * MINI_ECHO_SPLIT_IMPULSE
+            mini.facing_angle = ang
+            self.enemies.append(mini)
+            self.shockwaves.append(
+                Shockwave(mx, my, 4, 34, mini.rgb.get_color(), lifetime=0.28, width=2)
+            )
+
+        spawn_burst(
+            self.particles,
+            parent.x,
+            parent.y,
+            [(108, 250, 212), COLOR_PURE_WHITE, (255, 242, 52), (48, 242, 255), (252, 62, 242)],
+            count=14,
+            speed_range=(85.0, 230.0),
+            radius_range=(2.0, 4.2),
+            lifetime_range=(0.18, 0.40),
+        )
+
+    def _choose_round1_enemy_type(self) -> str:
+        """Escala la composición frenética de Ronda 1 (Hell Knights y Ecos Virales desde el segundo 0)."""
+        progress = min(1.0, self.score / max(1, ROUND1_TARGET_SCORE))
+        active_jumpers = sum(1 for e in self.enemies if e.alive and e.behavior == "jumper")
+        active_virals = sum(1 for e in self.enemies if e.alive and e.behavior == "viral")
+
+        if progress < 0.35:
+            # Arranque frenético: Hell Knights y Ecos Virales presentes desde el segundo 0
+            weights = [
+                ("chase", 0.34),
+                ("zigzag", 0.18),
+                ("voice", 0.20),
+                ("viral", 0.16),
+                ("jumper", 0.12),
+            ]
+        elif progress < 0.70:
+            weights = [
+                ("chase", 0.24),
+                ("zigzag", 0.16),
+                ("voice", 0.24),
+                ("viral", 0.20),
+                ("jumper", 0.16),
+            ]
+        else:
+            weights = [
+                ("chase", 0.18),
+                ("zigzag", 0.14),
+                ("voice", 0.26),
+                ("viral", 0.22),
+                ("jumper", 0.20),
+            ]
+
+        if active_jumpers >= MAX_CONCURRENT_HELL_KNIGHTS:
+            weights = [(b, w) for b, w in weights if b != "jumper"]
+        if active_virals >= MAX_CONCURRENT_VIRAL_ECHOES:
+            weights = [(b, w) for b, w in weights if b != "viral"]
+
+        total = sum(w for _, w in weights)
+        pick = random.uniform(0.0, total)
+        acc = 0.0
+        for beh, w in weights:
+            acc += w
+            if pick <= acc:
+                return beh
+        return "chase"
+
+    def _current_round1_spawn_interval(self) -> float:
+        progress = min(1.0, self.score / max(1, ROUND1_TARGET_SCORE))
+        return ROUND1_SPAWN_INTERVAL_START - (
+            ROUND1_SPAWN_INTERVAL_START - ROUND1_SPAWN_INTERVAL_MIN
+        ) * progress
+
+    def _heal_between_rounds(self) -> None:
         if self.player.heal(1):
             self.sound.play("wave_heal")
             self.shockwaves.append(
-                Shockwave(self.player.x, self.player.y, 8, 60, COLOR_VICTORY, lifetime=0.40, width=3)
+                Shockwave(self.player.x, self.player.y, 8, 66, COLOR_VICTORY, lifetime=0.42, width=3)
             )
             spawn_burst(
                 self.particles,
                 self.player.x,
                 self.player.y,
                 [COLOR_VICTORY, COLOR_PURE_WHITE],
-                count=14,
-                speed_range=(60.0, 175.0),
-                radius_range=(2.0, 4.2),
+                count=16,
+                speed_range=(60.0, 185.0),
+                radius_range=(2.0, 4.4),
                 lifetime_range=(0.24, 0.50),
             )
             self.floating_texts.append(
-                FloatingText(self.player.x, self.player.y - 30, "+1 VIDA", COLOR_VICTORY, lifetime=1.05)
+                FloatingText(self.player.x, self.player.y - 32, "+1 CORAZÓN", COLOR_VICTORY, lifetime=1.15)
             )
 
-    def _start_phase(self, phase: int) -> None:
-        self.phase = phase
-        self.spawn_queue.clear()
+    def _start_round_1(self) -> None:
+        self.round_num = 1
+        self.phase_name = ROUND1_NAME
+        self._show_banner(
+            "Ronda 1 — Cacería Frenética",
+            f"Alcanza {ROUND1_TARGET_SCORE} pts · ¡Hell Knights y Ecos Virales al acecho!",
+            duration=2.6,
+        )
+        self.spawn_timer = ROUND1_SPAWN_INTERVAL_START * 0.65
+        initial_lineup = ["chase", "chase", "zigzag", "voice", "viral", "jumper", "voice"]
+        for idx in range(ROUND1_INITIAL_SPAWN):
+            beh = initial_lineup[idx] if idx < len(initial_lineup) else self._choose_round1_enemy_type()
+            self._spawn_enemy(beh)
 
-        if phase == 1:
-            self.phase_name = WAVE_1_NAME
-            self._show_banner(
-                WAVE_1_NAME,
-                "Ilumina a las sombras con los tres colores",
+    def _transition_to_round_2(self) -> None:
+        """Disipa todo lo de Ronda 1 en un destello blanco, cura 1 corazón y lanza al Jefe Final."""
+        # Destello blanco masivo disipando sombras, orbes, charcos y proyectiles restantes
+        self.arena_flash_timer = max(self.arena_flash_timer, ARENA_WHITE_FLASH_DURATION * 1.6)
+        self.light_flares.append(
+            LightFlare(
+                self.player.x,
+                self.player.y,
+                WHITE_EXPLOSION_LIGHT_RADIUS * 1.8,
+                COLOR_PURE_WHITE,
+                0.75,
+                intensity=1.5,
             )
-            self.spawn_queue = [(WAVE_1_ENEMY_SPEED, "chase") for _ in range(WAVE_1_COUNT)]
-            self.spawn_timer = WAVE_1_SPAWN_INTERVAL
-            for _ in range(min(WAVE_1_INITIAL_SPAWN, len(self.spawn_queue))):
-                speed, beh = self.spawn_queue.pop(0)
-                self._spawn_enemy(speed, beh)
+        )
+        self.shockwaves.append(
+            Shockwave(self.player.x, self.player.y, 18, 280, COLOR_PURE_WHITE, lifetime=0.55, width=6, fill_alpha=125)
+        )
 
-        elif phase == 2:
-            self.phase_name = WAVE_2_NAME
-            self._show_banner(
-                WAVE_2_NAME,
-                "Llegan las Voces. Esquiva sus disparos y charcos.",
+        for enemy in self.enemies:
+            if enemy.alive:
+                self.shockwaves.append(
+                    Shockwave(enemy.x, enemy.y, 6, 56, COLOR_PURE_WHITE, lifetime=0.32, width=3, fill_alpha=110)
+                )
+                spawn_burst(
+                    self.particles,
+                    enemy.x,
+                    enemy.y,
+                    [COLOR_PURE_WHITE, (210, 235, 255)],
+                    count=12,
+                    speed_range=(75.0, 210.0),
+                    radius_range=(2.2, 5.0),
+                    lifetime_range=(0.22, 0.48),
+                )
+        for orb in self.rainbow_orbs:
+            spawn_burst(
+                self.particles,
+                orb.x,
+                orb.y,
+                [COLOR_PURE_WHITE, CHANNEL_COLORS["r"], CHANNEL_COLORS["g"], CHANNEL_COLORS["b"]],
+                count=10,
+                speed_range=(60.0, 170.0),
             )
-            queue: list[tuple[float, str]] = []
-            for i in range(WAVE_2_COUNT):
-                mod = i % 3
-                if mod == 0:
-                    queue.append((WAVE_2_RANGED_SPEED, "voice"))
-                elif mod == 1:
-                    queue.append((WAVE_2_ZIGZAG_SPEED, "zigzag"))
-                else:
-                    queue.append((WAVE_2_ENEMY_SPEED, "chase"))
-            self.spawn_queue = queue
-            self.spawn_timer = WAVE_2_SPAWN_INTERVAL
-            for _ in range(min(WAVE_2_INITIAL_SPAWN, len(self.spawn_queue))):
-                speed, beh = self.spawn_queue.pop(0)
-                self._spawn_enemy(speed, beh)
+        for pd in self.puddles:
+            self.shockwaves.append(Shockwave(pd.x, pd.y, 8, pd.radius + 14, COLOR_PURE_WHITE, lifetime=0.28, width=2))
 
-        elif phase == 3:
-            self.phase_name = BOSS_PHASE_NAME
-            self._show_banner(
-                BOSS_PHASE_NAME,
-                "Sigue el orden de colores sobre el Tigre para herirlo.",
-                duration=2.8,
-            )
-            # Aparecer cerca del horizonte del jugador hacia el interior del mapa
-            cx = WORLD_WIDTH * 0.5
-            cy = WORLD_HEIGHT * 0.5
-            to_center_ang = math.atan2(cy - self.player.y, cx - self.player.x)
-            if math.hypot(cx - self.player.x, cy - self.player.y) < 90.0:
-                to_center_ang = -math.pi * 0.5
-            bx = max(ARENA_LEFT + 100.0, min(ARENA_RIGHT - 100.0, self.player.x + math.cos(to_center_ang) * 340.0))
-            by = max(ARENA_TOP + 100.0, min(ARENA_BOTTOM - 100.0, self.player.y + math.sin(to_center_ang) * 260.0))
-            if not self._is_clear_of_obstacles(bx, by, 48.0):
-                bx, by = cx, cy - 110.0
-            self.boss = Boss(bx, by)
-            self.shockwaves.append(Shockwave(bx, by, 14, 135, (185, 65, 220), lifetime=0.55, width=5, fill_alpha=70))
-            self._trigger_shake(0.32, 7.0)
-            self.sound.play("boss_roar")
-            self.sound.play_music("jefe", fade_ms=500)
+        self.enemies.clear()
+        self.enemy_bullets.clear()
+        self.bullets.clear()
+        self.rainbow_orbs.clear()
+        self.puddles.clear()
+        self.spike_zones.clear()
+        self.barriers.clear()
+        self.player.rainbow_timer = 0.0
+        self.player.rainbow_invuln_timer = 0.0
+        self.player.rainbow_trail.clear()
 
-    def _enemies_remaining_for_hud(self) -> int | None:
-        if self.phase in (1, 2):
-            active = sum(1 for e in self.enemies if e.alive and not e.purifying)
-            return active + len(self.spawn_queue)
-        return None
+        self._heal_between_rounds()
+        self._start_round_2()
+
+    def _start_round_2(self) -> None:
+        self.round_num = 2
+        self.phase_name = ROUND2_NAME
+        self._show_banner(
+            ROUND2_NAME,
+            "Duelo final: sigue la secuencia RGB y esquiva púas y barreras.",
+            duration=3.0,
+        )
+        cx = WORLD_WIDTH * 0.5
+        cy = WORLD_HEIGHT * 0.5
+        to_center_ang = math.atan2(cy - self.player.y, cx - self.player.x)
+        if math.hypot(cx - self.player.x, cy - self.player.y) < 90.0:
+            to_center_ang = -math.pi * 0.5
+        bx = max(ARENA_LEFT + 110.0, min(ARENA_RIGHT - 110.0, self.player.x + math.cos(to_center_ang) * 350.0))
+        by = max(ARENA_TOP + 110.0, min(ARENA_BOTTOM - 110.0, self.player.y + math.sin(to_center_ang) * 260.0))
+        if not self._is_clear_of_obstacles(bx, by, 52.0):
+            bx, by = cx, cy - 110.0
+        self.boss = Boss(bx, by)
+        self.shockwaves.append(Shockwave(bx, by, 14, 145, (185, 65, 220), lifetime=0.55, width=5, fill_alpha=75))
+        self._trigger_shake(0.34, 7.5)
+        self.sound.play("boss_roar")
+        self.sound.play_music("jefe", fade_ms=500)
+
+    def _clear_boss_hazards(self) -> None:
+        """Limpia púas y barreras activas del jefe con partículas de disipación."""
+        for zone in self.spike_zones:
+            if zone.alive:
+                spawn_burst(
+                    self.particles,
+                    zone.x,
+                    zone.y,
+                    [COLOR_PURE_WHITE, (220, 120, 255)],
+                    count=8,
+                    speed_range=(55.0, 155.0),
+                    radius_range=(2.0, 4.0),
+                    lifetime_range=(0.18, 0.36),
+                )
+        for wall in self.barriers:
+            if wall.alive:
+                for u in (-wall.half_length * 0.6, 0.0, wall.half_length * 0.6):
+                    wx = wall.x + wall.cos_a * u
+                    wy = wall.y + wall.sin_a * u
+                    spawn_burst(
+                        self.particles,
+                        wx,
+                        wy,
+                        [COLOR_PURE_WHITE, (215, 95, 245)],
+                        count=6,
+                        speed_range=(50.0, 150.0),
+                        radius_range=(2.0, 4.0),
+                        lifetime_range=(0.18, 0.36),
+                    )
+        self.spike_zones.clear()
+        self.barriers.clear()
+
+    def _award_enemy_score(
+        self,
+        enemy: Enemy,
+        bonus_chain: bool = False,
+        bonus_rainbow: bool = False,
+    ) -> None:
+        if self.round_num != 1:
+            return
+        base = ENEMY_SCORES.get(enemy.behavior, 50)
+        bonus = SCORE_BONUS_CHAIN_OR_RAINBOW if (bonus_chain or bonus_rainbow) else 0
+        total = base + bonus
+        self.score += total
+
+        if bonus_rainbow:
+            col = hsv_color((self.sim_time * 1.9) % 1.0, 0.9, 1.0)
+            label = f"+{total} ¡ARCOÍRIS!"
+        elif bonus_chain:
+            col = COLOR_PURE_WHITE
+            label = f"+{total} ¡CADENA!"
+        elif enemy.behavior == "jumper":
+            col = (255, 200, 110)
+            label = f"+{total}"
+        elif enemy.behavior == "viral":
+            col = (112, 250, 214)
+            label = f"+{total}"
+        elif enemy.behavior == "mini_echo":
+            col = (180, 245, 255)
+            label = f"+{total}"
+        elif enemy.behavior == "carrier":
+            col = (255, 232, 95)
+            label = f"+{total} ORBE"
+        else:
+            col = (195, 245, 220)
+            label = f"+{total}"
+
+        self.floating_texts.append(
+            FloatingText(enemy.x, enemy.y - enemy.radius - 10, label, col, lifetime=0.95)
+        )
 
     def _pause_game(self) -> None:
         if self.state == GameState.PLAYING and not self.victory_pending:
@@ -509,7 +778,6 @@ class Game:
                     if self.ui.get_hud_pause_button_rect().collidepoint(event.pos):
                         self._pause_game()
                     else:
-                        # Asegurar ángulo exacto en coordenadas del mundo al disparar
                         wx, wy = self.camera.screen_to_world(*event.pos)
                         dx = wx - self.player.x
                         dy = wy - self.player.y
@@ -594,8 +862,68 @@ class Game:
             puddle.update(dt)
         self.puddles = [pd for pd in self.puddles if pd.alive]
 
+        for orb in self.rainbow_orbs:
+            orb.update(dt)
+        self.rainbow_orbs = [orb for orb in self.rainbow_orbs if orb.alive]
+
+        # Actualizar ataques tácticos del jefe (Púas y Barreras)
+        for zone in self.spike_zones:
+            zone.update(dt)
+            if zone.just_erupted:
+                self.sound.play("boss_spike_erupt")
+                self._trigger_shake(0.14, 4.2)
+                self.shockwaves.append(
+                    Shockwave(zone.x, zone.y, 8, zone.radius + 10, (255, 72, 148), lifetime=0.26, width=3)
+                )
+                spawn_burst(
+                    self.particles,
+                    zone.x,
+                    zone.y,
+                    [(255, 72, 148), (165, 42, 225), COLOR_PURE_WHITE],
+                    count=10,
+                    speed_range=(65.0, 175.0),
+                    radius_range=(2.0, 4.2),
+                    lifetime_range=(0.18, 0.36),
+                )
+        self.spike_zones = [z for z in self.spike_zones if z.alive]
+
+        for barrier in self.barriers:
+            barrier.update(dt)
+            if barrier.just_solidified:
+                self.sound.play("boss_wall_rise")
+                self._trigger_shake(0.12, 3.6)
+                for u in (-barrier.half_length * 0.65, 0.0, barrier.half_length * 0.65):
+                    wx = barrier.x + barrier.cos_a * u
+                    wy = barrier.y + barrier.sin_a * u
+                    spawn_burst(
+                        self.particles,
+                        wx,
+                        wy,
+                        [(215, 72, 238), (95, 25, 130), COLOR_PURE_WHITE],
+                        count=6,
+                        speed_range=(45.0, 140.0),
+                        radius_range=(2.0, 4.0),
+                        lifetime_range=(0.18, 0.34),
+                    )
+            elif barrier.just_expired:
+                for u in (-barrier.half_length * 0.6, 0.0, barrier.half_length * 0.6):
+                    wx = barrier.x + barrier.cos_a * u
+                    wy = barrier.y + barrier.sin_a * u
+                    spawn_burst(
+                        self.particles,
+                        wx,
+                        wy,
+                        [(185, 65, 215), (70, 20, 95)],
+                        count=5,
+                        speed_range=(40.0, 120.0),
+                        radius_range=(1.8, 3.6),
+                        lifetime_range=(0.16, 0.32),
+                    )
+        self.barriers = [b for b in self.barriers if b.alive]
+
         on_puddle = (
             not self.player.is_dashing
+            and not self.player.is_rainbow_invulnerable
             and any(pd.contains(self.player.x, self.player.y, self.player.radius) for pd in self.puddles)
         )
         player_speed_mult = PUDDLE_PLAYER_SLOW_FACTOR if on_puddle else 1.0
@@ -609,17 +937,53 @@ class Game:
             self.pillars,
             speed_mult=player_speed_mult,
             trees=self.forest.interior_trees,
+            barriers=self.barriers,
         )
+
+        # Aviso audiovisual al terminar los 3 s de escudo invulnerable del Modo Arcoíris
+        if self.player.rainbow_invuln_just_ended:
+            self.sound.play("rainbow_shield_end")
+            self.shockwaves.append(
+                Shockwave(self.player.x, self.player.y, 16, 62, (255, 224, 118), lifetime=0.30, width=3)
+            )
+            if self.player.is_rainbow:
+                self.floating_texts.append(
+                    FloatingText(self.player.x, self.player.y - 34, "ESCUDO FIN", (255, 228, 130), lifetime=0.85)
+                )
 
         # Seguimiento suave de cámara con lerp y screen shake
         self.camera.update(dt, self.player.x, self.player.y)
 
-        if self.spawn_queue:
-            self.spawn_timer -= dt
-            if self.spawn_timer <= 0.0:
-                speed, beh = self.spawn_queue.pop(0)
-                self._spawn_enemy(speed, beh)
-                self.spawn_timer = WAVE_1_SPAWN_INTERVAL if self.phase == 1 else WAVE_2_SPAWN_INTERVAL
+        # Ronda 1: spawn infinito hasta alcanzar ROUND1_TARGET_SCORE
+        if self.round_num == 1:
+            active_regular = sum(
+                1 for e in self.enemies if e.alive and not e.purifying and e.behavior != "carrier"
+            )
+            if active_regular < MAX_CONCURRENT_ENEMIES:
+                self.spawn_timer -= dt
+                if self.spawn_timer <= 0.0:
+                    beh = self._choose_round1_enemy_type()
+                    self._spawn_enemy(beh)
+                    self.spawn_timer = self._current_round1_spawn_interval()
+
+            # Temporizador del Enemigo Portador de Orbe (máx. 1 activo a la vez)
+            has_carrier = any(e.alive and e.behavior == "carrier" for e in self.enemies)
+            if not has_carrier:
+                self.rainbow_carrier_timer -= dt
+                if self.rainbow_carrier_timer <= 0.0:
+                    self._spawn_enemy("carrier")
+                    self.rainbow_carrier_timer = random.uniform(
+                        RAINBOW_SPAWN_INTERVAL_MIN, RAINBOW_SPAWN_INTERVAL_MAX
+                    )
+                    self.floating_texts.append(
+                        FloatingText(
+                            self.player.x,
+                            self.player.y - 44,
+                            "¡PORTADOR DORADO!",
+                            (255, 226, 86),
+                            lifetime=1.25,
+                        )
+                    )
 
         for bullet in self.bullets:
             bounce_pos = bullet.update(dt)
@@ -653,11 +1017,39 @@ class Game:
             )
             if voice_bullet is not None:
                 self.enemy_bullets.append(voice_bullet)
+
+            if isinstance(enemy, JumperEnemy):
+                if enemy.just_started_prep:
+                    self.sound.play("boss_telegraph", volume_scale=0.68)
+                    self.shockwaves.append(
+                        Shockwave(enemy.x, enemy.y, 10, 48, COLOR_WARNING, lifetime=0.28, width=2)
+                    )
+                if enemy.just_leaped:
+                    self.sound.play("jumper_leap")
+                    spawn_burst(
+                        self.particles,
+                        enemy.x,
+                        enemy.y,
+                        [(255, 130, 95), (140, 85, 110), COLOR_PURE_WHITE],
+                        count=10,
+                        speed_range=(60.0, 165.0),
+                        radius_range=(2.2, 4.4),
+                        lifetime_range=(0.18, 0.36),
+                    )
+                if enemy.just_landed:
+                    self._on_jumper_slam(enemy)
+
             if just_exploded:
                 self._on_enemy_explosion(enemy)
 
         if self.boss is not None and self.boss.alive:
-            new_projectiles, illusion_broken, illusion_swapped = self.boss.update(
+            (
+                new_projectiles,
+                new_spikes,
+                new_barriers,
+                illusion_broken,
+                illusion_swapped,
+            ) = self.boss.update(
                 dt,
                 self.player,
                 self.pillars,
@@ -665,6 +1057,12 @@ class Game:
             )
             if new_projectiles:
                 self.enemy_bullets.extend(new_projectiles)
+            if new_spikes:
+                self.spike_zones.extend(new_spikes)
+                self.sound.play("boss_telegraph")
+            if new_barriers:
+                self.barriers.extend(new_barriers)
+                self.sound.play("boss_telegraph", volume_scale=0.88)
             if illusion_swapped:
                 self.floating_texts.append(
                     FloatingText(self.boss.orbit_cx, self.boss.orbit_cy - 36, "¡CAMBIO!", (220, 140, 255), lifetime=0.85)
@@ -681,6 +1079,7 @@ class Game:
         self.bullets = [b for b in self.bullets if b.alive]
         self.enemy_bullets = [b for b in self.enemy_bullets if b.alive]
         self.enemies = [e for e in self.enemies if e.alive]
+        self.rainbow_orbs = [o for o in self.rainbow_orbs if o.alive]
 
         if self.player.hp <= 0:
             self.defeat_reason = "Te quedaste sin vidas."
@@ -689,12 +1088,41 @@ class Game:
             self.sound.play("defeat")
             return
 
-        if self.phase == 1 and not self.spawn_queue and not self.enemies:
-            self._heal_between_waves()
-            self._start_phase(2)
-        elif self.phase == 2 and not self.spawn_queue and not self.enemies:
-            self._heal_between_waves()
-            self._start_phase(3)
+        # Transición de Ronda 1 -> Ronda 2 al alcanzar la meta de puntaje
+        if self.round_num == 1 and self.score >= ROUND1_TARGET_SCORE:
+            self._transition_to_round_2()
+
+    def _on_jumper_slam(self, jumper: JumperEnemy) -> None:
+        self.sound.play("jumper_slam")
+        self._trigger_shake(0.28, 7.8)
+        self.shockwaves.append(
+            Shockwave(
+                jumper.x,
+                jumper.y,
+                16,
+                JUMPER_SLAM_RADIUS,
+                (255, 86, 102),
+                lifetime=0.38,
+                width=5,
+                fill_alpha=95,
+            )
+        )
+        spawn_burst(
+            self.particles,
+            jumper.x,
+            jumper.y,
+            [(255, 95, 110), (255, 185, 95), (90, 62, 74), COLOR_PURE_WHITE],
+            count=22,
+            speed_range=(95.0, 270.0),
+            radius_range=(2.5, 5.5),
+            lifetime_range=(0.22, 0.50),
+        )
+        # La onda expansiva daña al jugador salvo en Dash, invulnerabilidad o escudo de 3 s Arcoíris
+        dxp = self.player.x - jumper.x
+        dyp = self.player.y - jumper.y
+        slam_r = JUMPER_SLAM_RADIUS + self.player.radius * 0.45
+        if dxp * dxp + dyp * dyp <= slam_r * slam_r:
+            self._damage_player()
 
     def _update_effects(self, dt: float) -> None:
         for p in self.particles:
@@ -784,57 +1212,106 @@ class Game:
             FloatingText(enemy.x, enemy.y - 26, "¡REPETIDO!", col, lifetime=0.85)
         )
 
-    def _on_enemy_explosion(self, enemy: Enemy) -> None:
+    def _on_jumper_armor_break(self, jumper: JumperEnemy) -> None:
+        self.sound.play("armor_crack")
+        self._trigger_shake(0.16, 4.8)
+        self.shockwaves.append(
+            Shockwave(jumper.x, jumper.y, 10, 74, COLOR_PURE_WHITE, lifetime=0.32, width=4, fill_alpha=120)
+        )
+        self.light_flares.append(
+            LightFlare(jumper.x, jumper.y, WHITE_EXPLOSION_LIGHT_RADIUS * 0.78, COLOR_PURE_WHITE, 0.36, intensity=1.1)
+        )
+        spawn_burst(
+            self.particles,
+            jumper.x,
+            jumper.y,
+            [COLOR_PURE_WHITE, (255, 220, 110), CHANNEL_COLORS["r"], CHANNEL_COLORS["g"], CHANNEL_COLORS["b"]],
+            count=20,
+            speed_range=(85.0, 240.0),
+            radius_range=(2.4, 5.2),
+            lifetime_range=(0.22, 0.50),
+        )
+        self.floating_texts.append(
+            FloatingText(
+                jumper.x,
+                jumper.y - jumper.radius - 14,
+                f"¡CORAZA ROTA! ({jumper.cycles_remaining}/{jumper.max_cycles})",
+                (255, 238, 140),
+                lifetime=1.0,
+            )
+        )
+
+    def _on_enemy_explosion(self, enemy: Enemy, killed_by_rainbow: bool = False) -> None:
         self.sound.play("rgb_explosion")
-        # Recompensa por precisión: reembolsa ~28% de energía si el prisma no está sobrecalentado
         self.player.refund_energy(PRISM_KILL_ENERGY_REFUND)
 
         if enemy.behavior == "voice":
             self._spawn_puddle(enemy.x, enemy.y)
+        elif enemy.behavior == "carrier" and self.round_num == 1:
+            self.rainbow_orbs.append(RainbowOrb(enemy.x, enemy.y))
+        elif enemy.behavior == "viral" and self.round_num == 1 and not killed_by_rainbow:
+            self._spawn_viral_split(enemy)
 
-        self.shockwaves.append(
-            Shockwave(enemy.x, enemy.y, 10, 68, COLOR_PURE_WHITE, lifetime=0.34, width=4, fill_alpha=130)
+        self._award_enemy_score(
+            enemy,
+            bonus_chain=enemy.purified_by_chain and not killed_by_rainbow,
+            bonus_rainbow=killed_by_rainbow,
         )
-        self.light_flares.append(
-            LightFlare(enemy.x, enemy.y, WHITE_EXPLOSION_LIGHT_RADIUS, COLOR_PURE_WHITE, 0.48, intensity=1.25)
-        )
-        self.arena_flash_timer = max(self.arena_flash_timer, ARENA_WHITE_FLASH_DURATION)
 
-        spawn_burst(
-            self.particles,
-            enemy.x,
-            enemy.y,
-            [
+        if killed_by_rainbow:
+            burst_colors = [
+                hsv_color((self.sim_time + i * 0.16) % 1.0, 0.92, 1.0)
+                for i in range(6)
+            ] + [COLOR_PURE_WHITE]
+            ring_col = hsv_color(self.sim_time % 1.0, 0.92, 1.0)
+        else:
+            burst_colors = [
                 COLOR_PURE_WHITE,
                 COLOR_PURE_WHITE,
                 CHANNEL_COLORS["r"],
                 CHANNEL_COLORS["g"],
                 CHANNEL_COLORS["b"],
-            ],
-            count=24,
+            ]
+            ring_col = COLOR_PURE_WHITE
+
+        self.shockwaves.append(
+            Shockwave(enemy.x, enemy.y, 10, 74 if killed_by_rainbow else 68, ring_col, lifetime=0.34, width=4, fill_alpha=130)
+        )
+        self.light_flares.append(
+            LightFlare(enemy.x, enemy.y, WHITE_EXPLOSION_LIGHT_RADIUS, ring_col, 0.48, intensity=1.25)
+        )
+        self.arena_flash_timer = max(self.arena_flash_timer, ARENA_WHITE_FLASH_DURATION * (0.75 if killed_by_rainbow else 1.0))
+
+        spawn_burst(
+            self.particles,
+            enemy.x,
+            enemy.y,
+            burst_colors,
+            count=26 if killed_by_rainbow else 24,
             speed_range=(95.0, 290.0),
             radius_range=(2.5, 6.0),
             lifetime_range=(0.25, 0.58),
         )
-        self._trigger_shake(0.11, 3.4)
+        self._trigger_shake(0.11, 3.6 if killed_by_rainbow else 3.4)
 
-        base_angle = random.uniform(0.0, math.tau)
-        for idx, ch in enumerate(CHANNEL_ORDER):
-            ang = base_angle + idx * (math.tau / 3.0)
-            fx = enemy.x + math.cos(ang) * (enemy.radius * 0.6)
-            fy = enemy.y + math.sin(ang) * (enemy.radius * 0.6)
-            self.bullets.append(
-                Bullet(
-                    fx,
-                    fy,
-                    math.cos(ang) * FRAGMENT_BULLET_SPEED,
-                    math.sin(ang) * FRAGMENT_BULLET_SPEED,
-                    channel=ch,
-                    is_enemy=False,
-                    is_fragment=True,
-                    max_distance=FRAGMENT_MAX_DISTANCE,
+        if not killed_by_rainbow:
+            base_angle = random.uniform(0.0, math.tau)
+            for idx, ch in enumerate(CHANNEL_ORDER):
+                ang = base_angle + idx * (math.tau / 3.0)
+                fx = enemy.x + math.cos(ang) * (enemy.radius * 0.6)
+                fy = enemy.y + math.sin(ang) * (enemy.radius * 0.6)
+                self.bullets.append(
+                    Bullet(
+                        fx,
+                        fy,
+                        math.cos(ang) * FRAGMENT_BULLET_SPEED,
+                        math.sin(ang) * FRAGMENT_BULLET_SPEED,
+                        channel=ch,
+                        is_enemy=False,
+                        is_fragment=True,
+                        max_distance=FRAGMENT_MAX_DISTANCE,
+                    )
                 )
-            )
 
     def _on_boss_rgb_hit(self, boss: Boss, entered_illusion: bool = False) -> None:
         self.hitstop_timer = max(self.hitstop_timer, BOSS_CRIT_HITSTOP)
@@ -867,6 +1344,7 @@ class Game:
             self.sound.play("boss_crit")
             self.sound.stop_music(fade_ms=400)
             self.enemy_bullets.clear()
+            self._clear_boss_hazards()
             self.victory_pending = True
             self.victory_delay_timer = 0.85
             self.victory_reason = "Disipaste al Tigre de Sombras a tiempo."
@@ -878,7 +1356,8 @@ class Game:
         if entered_illusion:
             self.sound.play("boss_roar")
             self.enemy_bullets.clear()
-            self.phase_name = BOSS_ILLUSION_PHASE_NAME
+            self._clear_boss_hazards()
+            self.phase_name = f"Ronda 2 — {BOSS_ILLUSION_PHASE_NAME}"
             self._show_banner(
                 "Los 3 Tigres",
                 "Tiñe cada tigre con un color distinto para romper la ilusión.",
@@ -924,10 +1403,11 @@ class Game:
             lifetime_range=(0.40, 0.90),
         )
         self._trigger_shake(0.38, 10.5)
-        self.phase_name = BOSS_PHASE_NAME
+        self.phase_name = ROUND2_NAME
 
-        # Limpieza justa al romper la ilusión: proyectiles enemigos y charcos cercanos al jugador
+        # Regla de equidad: limpia proyectiles, charcos cercanos, púas y barreras activas
         self.enemy_bullets.clear()
+        self._clear_boss_hazards()
         safe_puddle_radius = 280.0
         kept_puddles: list[RumorPuddle] = []
         for pd in self.puddles:
@@ -977,24 +1457,44 @@ class Game:
             )
 
     def _handle_collisions(self) -> None:
+        # 1. Espejos prismáticos contra balas enemigas (1 rebote) y balas del jugador (mutación RGB)
         for pillar in self.pillars:
             for ebullet in self.enemy_bullets:
                 if not ebullet.alive:
                     continue
-                hit, _ = pillar.handle_bullet(ebullet)
+                hit, status = pillar.handle_bullet(ebullet)
                 if hit:
-                    if ebullet.leaves_puddle:
-                        self._spawn_puddle(ebullet.x, ebullet.y)
-                    spawn_burst(
-                        self.particles,
-                        ebullet.x,
-                        ebullet.y,
-                        [(195, 115, 245), (150, 225, 255)],
-                        count=7,
-                        speed_range=(55.0, 145.0),
-                        radius_range=(2.0, 3.8),
-                        lifetime_range=(0.15, 0.30),
-                    )
+                    if status == "enemy_bounce":
+                        self.sound.play("enemy_mirror_bounce")
+                        self.shockwaves.append(
+                            Shockwave(ebullet.x, ebullet.y, 4, 28, (255, 72, 162), lifetime=0.20, width=2)
+                        )
+                        self.light_flares.append(
+                            LightFlare(ebullet.x, ebullet.y, 85, (255, 72, 162), 0.22, intensity=0.85)
+                        )
+                        spawn_burst(
+                            self.particles,
+                            ebullet.x,
+                            ebullet.y,
+                            [(255, 72, 162), (255, 185, 235), COLOR_PURE_WHITE],
+                            count=9,
+                            speed_range=(65.0, 175.0),
+                            radius_range=(1.8, 3.8),
+                            lifetime_range=(0.14, 0.30),
+                        )
+                    else:
+                        if ebullet.leaves_puddle:
+                            self._spawn_puddle(ebullet.x, ebullet.y)
+                        spawn_burst(
+                            self.particles,
+                            ebullet.x,
+                            ebullet.y,
+                            [(195, 115, 245), (150, 225, 255)],
+                            count=7,
+                            speed_range=(55.0, 145.0),
+                            radius_range=(2.0, 3.8),
+                            lifetime_range=(0.15, 0.30),
+                        )
 
             for bullet in self.bullets:
                 if not bullet.alive:
@@ -1016,8 +1516,30 @@ class Game:
                         lifetime_range=(0.16, 0.32),
                     )
 
-        # Colisiones de proyectiles contra troncos de árboles (bloquean el paso)
+        # 2. Barreras de sombras del Jefe detienen disparos normales del jugador
+        for barrier in self.barriers:
+            if not barrier.is_solid:
+                continue
+            for bullet in self.bullets:
+                if not bullet.alive:
+                    continue
+                if barrier.hits_bullet(bullet):
+                    bullet.alive = False
+                    spawn_burst(
+                        self.particles,
+                        bullet.x,
+                        bullet.y,
+                        [bullet.color, (215, 72, 238)],
+                        count=6,
+                        speed_range=(45.0, 135.0),
+                        radius_range=(1.8, 3.4),
+                        lifetime_range=(0.12, 0.26),
+                    )
+
+        # 3. Árboles internos solo colisionan si has_collision es True (desactivado por defecto)
         for tree in self.forest.interior_trees:
+            if not tree.has_collision:
+                continue
             tr_pad = tree.trunk_radius + 18.0
             for ebullet in self.enemy_bullets:
                 if not ebullet.alive:
@@ -1028,16 +1550,6 @@ class Game:
                     ebullet.alive = False
                     if ebullet.leaves_puddle:
                         self._spawn_puddle(ebullet.x, ebullet.y)
-                    spawn_burst(
-                        self.particles,
-                        ebullet.x,
-                        ebullet.y,
-                        [(72, 48, 34), (175, 85, 215)],
-                        count=6,
-                        speed_range=(45.0, 130.0),
-                        radius_range=(1.8, 3.4),
-                        lifetime_range=(0.14, 0.28),
-                    )
 
             for bullet in self.bullets:
                 if not bullet.alive:
@@ -1046,17 +1558,41 @@ class Game:
                     continue
                 if tree.hits_bullet(bullet):
                     bullet.alive = False
-                    spawn_burst(
-                        self.particles,
-                        bullet.x,
-                        bullet.y,
-                        [bullet.color, (78, 54, 36)],
-                        count=6,
-                        speed_range=(45.0, 135.0),
-                        radius_range=(1.8, 3.5),
-                        lifetime_range=(0.12, 0.26),
-                    )
 
+        # 4. Recoger Orbes Arcoíris (Ronda 1)
+        px, py, pr = self.player.x, self.player.y, self.player.radius
+        for orb in self.rainbow_orbs:
+            if not orb.alive:
+                continue
+            odx = px - orb.x
+            ody = py - orb.y
+            pick_r = pr + orb.radius + 6.0
+            if odx * odx + ody * ody <= pick_r * pick_r:
+                orb.alive = False
+                self.player.activate_rainbow(RAINBOW_DURATION, RAINBOW_INVULN_DURATION)
+                self.sound.play("rainbow_pickup")
+                self._trigger_shake(0.14, 4.0)
+                self.shockwaves.append(
+                    Shockwave(orb.x, orb.y, 10, 95, (255, 232, 128), lifetime=0.42, width=4, fill_alpha=95)
+                )
+                self.light_flares.append(
+                    LightFlare(orb.x, orb.y, 200, COLOR_PURE_WHITE, 0.48, intensity=1.25)
+                )
+                spawn_burst(
+                    self.particles,
+                    orb.x,
+                    orb.y,
+                    [hsv_color(i / 6.0, 0.92, 1.0) for i in range(6)] + [COLOR_PURE_WHITE, (255, 228, 120)],
+                    count=26,
+                    speed_range=(80.0, 240.0),
+                    radius_range=(2.2, 5.2),
+                    lifetime_range=(0.24, 0.54),
+                )
+                self.floating_texts.append(
+                    FloatingText(self.player.x, self.player.y - 34, "¡ARCOÍRIS + ESCUDO!", (255, 244, 145), lifetime=1.15)
+                )
+
+        # 5. Balas del jugador contra enemigos y Jefe Final
         for bullet in self.bullets:
             if not bullet.alive or bullet.channel is None:
                 continue
@@ -1064,7 +1600,13 @@ class Game:
             for enemy in self.enemies:
                 if not bullet.alive:
                     break
-                if not enemy.alive or enemy.purifying or id(enemy) in bullet.hit_targets:
+                if (
+                    not enemy.alive
+                    or enemy.purifying
+                    or enemy.is_airborne
+                    or enemy.is_spawn_invulnerable
+                    or id(enemy) in bullet.hit_targets
+                ):
                     continue
                 if _bullet_hits_circle(bullet, enemy.x, enemy.y, enemy.radius):
                     completed, event = enemy.apply_color(
@@ -1076,6 +1618,8 @@ class Game:
 
                     if event == "repeated":
                         self._on_repeat_punish(enemy)
+                    elif event == "armor_break" and isinstance(enemy, JumperEnemy):
+                        self._on_jumper_armor_break(enemy)
                     else:
                         if bullet.channel == "r" and not bullet.is_fragment:
                             enemy.apply_knockback(*bullet.direction)
@@ -1096,10 +1640,6 @@ class Game:
                             self.shockwaves.append(
                                 Shockwave(enemy.x, enemy.y, 6, 38, COLOR_PURE_WHITE, lifetime=0.16, width=3, fill_alpha=150)
                             )
-                            if bullet.is_fragment:
-                                self.floating_texts.append(
-                                    FloatingText(enemy.x, enemy.y - 26, "¡CADENA!", COLOR_PURE_WHITE, lifetime=0.95)
-                                )
                         elif event is not None:
                             self._on_secondary_reaction(enemy, event)
 
@@ -1129,6 +1669,7 @@ class Game:
                                 bullet.register_enemy_hit(id(tiger))
                                 if converge_started:
                                     self.enemy_bullets.clear()
+                                    self._clear_boss_hazards()
                                     self.floating_texts.append(
                                         FloatingText(
                                             self.boss.orbit_cx,
@@ -1187,37 +1728,75 @@ class Game:
                             if result in ("damaged", "entered_illusion"):
                                 self._on_boss_rgb_hit(self.boss, entered_illusion=(result == "entered_illusion"))
 
+        # 6. Contacto cuerpo a cuerpo jugador <-> enemigos (optimizado con dist^2)
+        px, py, pr = self.player.x, self.player.y, self.player.radius
+        is_rainbow = self.player.is_rainbow
         for enemy in self.enemies:
-            if not enemy.alive or enemy.purifying:
+            if not enemy.alive or enemy.purifying or enemy.is_airborne:
                 continue
-            dist = math.hypot(enemy.x - self.player.x, enemy.y - self.player.y)
-            if dist < enemy.radius + self.player.radius - 3:
-                self._damage_player()
+            edx = enemy.x - px
+            edy = enemy.y - py
+            dist_sq = edx * edx + edy * edy
+            if is_rainbow:
+                hit_r = enemy.radius + pr + 6.0
+                if dist_sq < hit_r * hit_r:
+                    enemy.alive = False
+                    self.purified_count += 1
+                    self._on_enemy_explosion(enemy, killed_by_rainbow=True)
+            else:
+                if enemy.is_spawn_invulnerable:
+                    continue
+                hit_r = enemy.radius + pr - 3.0
+                if dist_sq < hit_r * hit_r:
+                    self._damage_player()
 
+        # 7. Contacto con Jefe Final / 3 Tigres
         if self.boss is not None and self.boss.alive:
             if self.boss.in_illusion_phase:
                 if not self.boss.illusion_converging:
                     for tiger in self.boss.illusion_tigers:
-                        dist = math.hypot(tiger.x - self.player.x, tiger.y - self.player.y)
-                        if dist < tiger.radius + self.player.radius - 4:
+                        tdx = tiger.x - px
+                        tdy = tiger.y - py
+                        hit_r = tiger.radius + pr - 4.0
+                        if tdx * tdx + tdy * tdy < hit_r * hit_r:
                             self._damage_player()
             else:
                 if not self.boss.is_reorganizing:
-                    dist = math.hypot(self.boss.x - self.player.x, self.boss.y - self.player.y)
-                    if dist < self.boss.radius + self.player.radius - 5:
+                    bdx = self.boss.x - px
+                    bdy = self.boss.y - py
+                    hit_r = self.boss.radius + pr - 5.0
+                    if bdx * bdx + bdy * bdy < hit_r * hit_r:
                         self._damage_player()
 
+        # 8. Púas activas del Jefe Final
+        for zone in self.spike_zones:
+            if zone.contains_player(px, py, pr):
+                self._damage_player()
+
+        # 9. Proyectiles enemigos (escudo 3 s Arcoíris los bloquea; tras los 3 s vuelven a dañar)
         for ebullet in self.enemy_bullets:
             if not ebullet.alive:
                 continue
-            if _bullet_hits_circle(ebullet, self.player.x, self.player.y, self.player.radius - 2):
+            if _bullet_hits_circle(ebullet, px, py, pr - 2):
                 ebullet.alive = False
-                if ebullet.leaves_puddle:
-                    self._spawn_puddle(ebullet.x, ebullet.y)
-                self._damage_player()
+                if self.player.is_rainbow_invulnerable:
+                    spawn_burst(
+                        self.particles,
+                        ebullet.x,
+                        ebullet.y,
+                        [COLOR_PURE_WHITE, (255, 228, 128)],
+                        count=8,
+                        speed_range=(60.0, 170.0),
+                        radius_range=(2.0, 3.8),
+                        lifetime_range=(0.14, 0.28),
+                    )
+                else:
+                    if ebullet.leaves_puddle:
+                        self._spawn_puddle(ebullet.x, ebullet.y)
+                    self._damage_player()
 
     def _apply_dynamic_lighting(self, cam_offset: tuple[float, float]) -> None:
-        """Capa 6: Penumbra nocturna (tinte azul profundo) + aura, cono, balas, monolitos y luciérnagas."""
+        """Capa 6: Penumbra nocturna (tinte azul profundo) + aura, cono, balas, espejos y luciérnagas."""
         cam_x, cam_y = cam_offset
         flash_ratio = min(1.0, self.arena_flash_timer / max(0.01, ARENA_WHITE_FLASH_DURATION))
         base_ambient = (
@@ -1231,8 +1810,7 @@ class Game:
         )
         self.lighting.begin_frame(ambient)
 
-        # Aura circular corta alrededor del jugador + cono de linterna hacia el mouse
-        p_col = self.player.selected_color
+        p_col = self.player.rainbow_color(self.sim_time) if self.player.is_rainbow else self.player.selected_color
         player_light_col = (
             min(255, int(205 + p_col[0] * 0.20)),
             min(255, int(205 + p_col[1] * 0.20)),
@@ -1240,7 +1818,8 @@ class Game:
         )
         psx = self.player.x - cam_x
         psy = self.player.y - cam_y
-        self.lighting.add_light(psx, psy, PLAYER_LIGHT_RADIUS, player_light_col, intensity=0.92)
+        p_rad = PLAYER_LIGHT_RADIUS + (44 if self.player.is_rainbow else 0)
+        self.lighting.add_light(psx, psy, p_rad, player_light_col, intensity=1.10 if self.player.is_rainbow else 0.92)
         self.lighting.add_cone_light(
             psx,
             psy,
@@ -1264,7 +1843,40 @@ class Game:
                     intensity=0.85 + 0.3 * p_boost,
                 )
             else:
-                self.lighting.add_light(sx, sy, PILLAR_LIGHT_RADIUS, (96, 198, 194), intensity=0.60)
+                self.lighting.add_light(sx, sy, PILLAR_LIGHT_RADIUS, (108, 212, 214), intensity=0.62)
+
+        for orb in self.rainbow_orbs:
+            if orb.alive:
+                self.lighting.add_light(
+                    orb.x - cam_x,
+                    orb.y - cam_y,
+                    92,
+                    orb.current_color(self.sim_time),
+                    intensity=1.05,
+                )
+
+        for zone in self.spike_zones:
+            if zone.alive:
+                col = (255, 78, 152) if zone.is_damaging else (210, 48, 118)
+                self.lighting.add_light(
+                    zone.x - cam_x,
+                    zone.y - cam_y,
+                    zone.radius * 1.45,
+                    col,
+                    intensity=0.82 if zone.is_damaging else 0.50,
+                )
+
+        for barrier in self.barriers:
+            if barrier.alive:
+                col = (215, 78, 238) if barrier.is_solid else (185, 55, 205)
+                for u in (-barrier.half_length * 0.55, 0.0, barrier.half_length * 0.55):
+                    self.lighting.add_light(
+                        barrier.x + barrier.cos_a * u - cam_x,
+                        barrier.y + barrier.sin_a * u - cam_y,
+                        72,
+                        col,
+                        intensity=0.62 if barrier.is_solid else 0.38,
+                    )
 
         for bullet in self.bullets:
             if not bullet.alive:
@@ -1274,20 +1886,37 @@ class Game:
 
         for ebullet in self.enemy_bullets:
             if ebullet.alive:
-                self.lighting.add_light(ebullet.x - cam_x, ebullet.y - cam_y, 52, (195, 75, 175), intensity=0.68)
+                if ebullet.bounced_off_mirror:
+                    self.lighting.add_light(ebullet.x - cam_x, ebullet.y - cam_y, 70, (255, 68, 155), intensity=0.92)
+                else:
+                    self.lighting.add_light(ebullet.x - cam_x, ebullet.y - cam_y, 52, (195, 75, 175), intensity=0.68)
 
         for enemy in self.enemies:
             if not enemy.alive:
                 continue
             active_n = enemy.rgb.active_count()
             sx = enemy.x - cam_x
-            sy = enemy.y - cam_y
+            sy = enemy.y - cam_y - (enemy.height_offset if isinstance(enemy, JumperEnemy) else 0.0)
             if enemy.purifying:
                 self.lighting.add_light(sx, sy, 130, COLOR_PURE_WHITE, intensity=1.2)
             elif active_n > 0:
                 e_col = enemy.rgb.get_color()
                 soft_col = tuple(min(255, int(c * 0.72 + 75)) for c in e_col)
                 self.lighting.add_light(sx, sy, ENEMY_LIT_LIGHT_RADIUS + active_n * 16, soft_col, intensity=0.95)
+            elif enemy.behavior == "carrier":
+                self.lighting.add_light(sx, sy, 108, (255, 218, 86), intensity=0.95)
+            elif enemy.behavior == "viral":
+                self.lighting.add_light(sx, sy, 84, (96, 238, 202), intensity=0.68)
+            elif isinstance(enemy, JumperEnemy):
+                if enemy.leap_state in ("prep", "air"):
+                    self.lighting.add_light(
+                        enemy.leap_target[0] - cam_x,
+                        enemy.leap_target[1] - cam_y,
+                        JUMPER_SLAM_RADIUS * 1.15,
+                        (255, 72, 92),
+                        intensity=0.62,
+                    )
+                self.lighting.add_light(sx, sy, 86, (185, 58, 110), intensity=0.58)
 
         if self.boss is not None and self.boss.alive:
             if self.boss.in_illusion_phase:
@@ -1332,7 +1961,6 @@ class Game:
                     intensity=flare.intensity * flare.ratio,
                 )
 
-        # Halos muy tenues de luciérnagas visibles dentro del viewport
         for ff in self.forest.fireflies:
             if ff.brightness < 0.12:
                 continue
@@ -1404,19 +2032,34 @@ class Game:
         # Capa 1: Recorte visible del suelo orgánico pre-renderizado
         self.forest.draw_floor(self.world_surface, cam_offset)
 
-        # Capa 2: Charcos de rumor y sombras proyectadas en el suelo
+        # Capa 2: Charcos, zonas de peligro del Saltador y Púas del Jefe, sombras en el suelo
         for puddle in self.puddles:
             puddle.draw(self.world_surface, self.sim_time, cam_offset)
+        for enemy in self.enemies:
+            if isinstance(enemy, JumperEnemy):
+                enemy.draw_ground_telegraph(self.world_surface, self.sim_time, cam_offset)
+        for zone in self.spike_zones:
+            zone.draw_ground(self.world_surface, self.sim_time, cam_offset)
         self.forest.draw_shadows(self.world_surface, cam_offset)
         for pillar in self.pillars:
             pillar.draw_shadow(self.world_surface, cam_offset)
 
-        # Capa 3: Troncos de árboles, monolitos prismáticos, jugador, enemigos, jefe y proyectiles
+        # Capa 3: Troncos decorativos, espejos prismáticos, barreras, orbes, entidades terrestres y proyectiles
         self.forest.draw_trunks_and_bushes(self.world_surface, cam_offset)
         for pillar in self.pillars:
             pillar.draw(self.world_surface, self.sim_time, cam_offset)
+        for barrier in self.barriers:
+            barrier.draw(self.world_surface, self.sim_time, cam_offset)
+        for orb in self.rainbow_orbs:
+            orb.draw(self.world_surface, self.sim_time, cam_offset)
+
+        airborne_jumpers: list[JumperEnemy] = []
         for enemy in self.enemies:
-            enemy.draw(self.world_surface, self.sim_time, cam_offset)
+            if isinstance(enemy, JumperEnemy) and enemy.is_airborne:
+                airborne_jumpers.append(enemy)
+            else:
+                enemy.draw(self.world_surface, self.sim_time, cam_offset)
+
         if self.boss is not None and self.boss.alive:
             self.boss.draw(self.world_surface, self.sim_time, cam_offset)
         self.player.draw(self.world_surface, self.sim_time, cam_offset)
@@ -1424,6 +2067,10 @@ class Game:
             bullet.draw(self.world_surface, cam_offset)
         for ebullet in self.enemy_bullets:
             ebullet.draw(self.world_surface, cam_offset)
+
+        # Saltadores en el aire se dibujan por encima de las entidades terrestres
+        for jumper in airborne_jumpers:
+            jumper.draw(self.world_surface, self.sim_time, cam_offset)
 
         # Capa 4: Partículas de combate y destellos RGB
         for sw in self.shockwaves:
@@ -1438,7 +2085,7 @@ class Game:
         self._apply_dynamic_lighting(cam_offset)
         self.forest.draw_fireflies(self.world_surface, cam_offset)
 
-        # Superposiciones nítidas tras la penumbra (ojos brillantes y micro-barras de estado)
+        # Superposiciones nítidas tras la penumbra (ojos brillantes, barras de armadura y estado)
         for enemy in self.enemies:
             enemy.draw_eyes_overlay(self.world_surface, self.sim_time, cam_offset)
         if self.boss is not None and self.boss.alive:
@@ -1451,7 +2098,6 @@ class Game:
 
         self.screen.blit(self.world_surface, (0, 0))
 
-        # Flechas de jefe fuera de pantalla y minimapa
         if self.state in (GameState.PLAYING, GameState.PAUSED):
             self.ui.draw_boss_offscreen_arrows(self.screen, self.boss, self.camera, self.sim_time)
             self.ui.draw_minimap(
@@ -1462,6 +2108,7 @@ class Game:
                 self.boss,
                 self.camera,
                 self.sim_time,
+                rainbow_orbs=self.rainbow_orbs,
             )
 
         pause_hovered = (
@@ -1472,8 +2119,10 @@ class Game:
             self.screen,
             self.player,
             self.time_remaining,
+            self.round_num,
             self.phase_name,
-            self._enemies_remaining_for_hud(),
+            self.score,
+            ROUND1_TARGET_SCORE,
             self.boss,
             self.sim_time,
             pause_hovered=pause_hovered,
@@ -1499,10 +2148,11 @@ class Game:
             )
 
         if self.state == GameState.PLAYING:
+            cross_col = self.player.rainbow_color(self.sim_time) if self.player.is_rainbow else self.player.selected_color
             self.ui.draw_crosshair(
                 self.screen,
                 mouse_pos,
-                self.player.selected_color,
+                cross_col,
                 self.sim_time,
                 overheated=self.player.is_overheated,
             )
@@ -1513,6 +2163,8 @@ class Game:
                 self.phase_name,
                 self.time_remaining,
                 self.elapsed_time,
+                score=self.score,
+                round_num=self.round_num,
                 sfx_enabled=self.sound.enabled,
                 sfx_muted=self.sound.muted,
                 sfx_hovered=sfx_hovered,
@@ -1527,6 +2179,7 @@ class Game:
                 purified_count=self.purified_count,
                 player_hp=self.player.hp,
                 elapsed_time=self.elapsed_time,
+                score=self.score,
                 sfx_enabled=self.sound.enabled,
                 sfx_muted=self.sound.muted,
                 sfx_hovered=sfx_hovered,
@@ -1541,6 +2194,7 @@ class Game:
                 purified_count=self.purified_count,
                 player_hp=self.player.hp,
                 elapsed_time=self.elapsed_time,
+                score=self.score,
                 sfx_enabled=self.sound.enabled,
                 sfx_muted=self.sound.muted,
                 sfx_hovered=sfx_hovered,
