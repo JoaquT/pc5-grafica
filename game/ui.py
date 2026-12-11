@@ -47,8 +47,9 @@ from game.settings import (
     WORLD_WIDTH,
 )
 
-MAIN_MENU_OPTIONS = ("Jugar", "Instrucciones", "Controles")
+MAIN_MENU_OPTIONS = ("Jugar", "Tutorial", "Instrucciones", "Controles")
 PAUSE_MENU_OPTIONS = ("Reanudar", "Instrucciones", "Reiniciar", "Menú principal")
+TUTORIAL_COMPLETE_OPTIONS = ("JUGAR RONDA 1", "VOLVER AL MENÚ")
 
 
 def format_timer(seconds: float, show_tenths: bool = False) -> str:
@@ -398,12 +399,33 @@ class UIRenderer:
         surface.blit(self._damage_vignette, (0, 0))
 
     def get_main_menu_rects(self) -> list[pygame.Rect]:
-        btn_w, btn_h = 320, 50
-        gap = 15
-        start_y = SCREEN_HEIGHT // 2 + 28
+        btn_w, btn_h = 320, 46
+        gap = 12
+        start_y = SCREEN_HEIGHT // 2 + 6
         cx = SCREEN_WIDTH // 2
         rects: list[pygame.Rect] = []
         for idx in range(len(MAIN_MENU_OPTIONS)):
+            rect = pygame.Rect(0, 0, btn_w, btn_h)
+            rect.midtop = (cx, start_y + idx * (btn_h + gap))
+            rects.append(rect)
+        return rects
+
+    def get_tutorial_nav_rects(self) -> dict[str, pygame.Rect]:
+        """Botones discretos de navegación del tutorial en la esquina superior derecha bajo el HUD."""
+        y = HUD_HEIGHT + 12
+        h = 28
+        skip_r = pygame.Rect(SCREEN_WIDTH - 152, y, 134, h)
+        retry_r = pygame.Rect(skip_r.x - 122, y, 112, h)
+        menu_r = pygame.Rect(retry_r.x - 108, y, 98, h)
+        return {"skip": skip_r, "retry": retry_r, "pause": menu_r}
+
+    def get_tutorial_complete_rects(self) -> list[pygame.Rect]:
+        btn_w, btn_h = 280, 48
+        gap = 14
+        cx = SCREEN_WIDTH // 2
+        start_y = SCREEN_HEIGHT // 2 + 12
+        rects: list[pygame.Rect] = []
+        for idx in range(len(TUTORIAL_COMPLETE_OPTIONS)):
             rect = pygame.Rect(0, 0, btn_w, btn_h)
             rect.midtop = (cx, start_y + idx * (btn_h + gap))
             rects.append(rect)
@@ -1291,9 +1313,9 @@ class UIRenderer:
             [(cx, 129), (cx + 6, 134), (cx, 139), (cx - 6, 134)],
         )
 
-        surface.blit(self._rgb_diagram, self._rgb_diagram.get_rect(center=(cx, 252)))
+        surface.blit(self._rgb_diagram, self._rgb_diagram.get_rect(center=(cx, 240)))
 
-        accents = (CHANNEL_COLORS["r"], CHANNEL_COLORS["g"], CHANNEL_COLORS["b"])
+        accents = (CHANNEL_COLORS["r"], (108, 245, 224), CHANNEL_COLORS["g"], CHANNEL_COLORS["b"])
         rects = self.get_main_menu_rects()
         for idx, (label, rect) in enumerate(zip(MAIN_MENU_OPTIONS, rects)):
             self._draw_menu_button(
@@ -1305,14 +1327,12 @@ class UIRenderer:
                 accent_color=accents[idx % len(accents)],
             )
 
-        
-
         hint = self.font_tiny.render(
             "WASD: Mover  ·  Espacio / Shift: Dash  ·  F11: Pantalla completa  ·  Enter o Clic: Elegir",
             True,
             COLOR_TEXT_MUTED,
         )
-        surface.blit(hint, hint.get_rect(center=(cx, SCREEN_HEIGHT - 70)))
+        surface.blit(hint, hint.get_rect(center=(cx, SCREEN_HEIGHT - 46)))
         self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
 
     def draw_instructions_screen(
@@ -1424,7 +1444,7 @@ class UIRenderer:
             ("Mouse", "Apuntar la linterna direccional"),
             ("Clic Izquierdo", "Disparar un rayo de luz"),
             ("Espacio / Shift", "Dash prismático"),
-            ("1 / 2 / 3 o Rueda", "Cambiar entre Rojo, Verde y Azul"),
+            ("1/2/3 · Rueda · Clic Der.", "Cambiar entre Rojo, Verde y Azul"),
             ("F11", "Alternar pantalla completa"),
             ("M", "Silenciar o activar el sonido"),
             ("P / ESC", "Pausar o reanudar la partida"),
@@ -1434,7 +1454,7 @@ class UIRenderer:
         row_h = 46
         for i, (key_txt, desc_txt) in enumerate(controls):
             y = start_y + i * row_h
-            badge = pygame.Rect(card.x + 36, y, 186, 32)
+            badge = pygame.Rect(card.x + 30, y, 224, 32)
             pygame.draw.rect(surface, (18, 32, 30), badge, border_radius=8)
             border_c = (104, 208, 196) if key_txt in ("P / ESC", "M", "F11", "Espacio / Shift") else (62, 102, 90)
             pygame.draw.rect(surface, border_c, badge, 1, border_radius=8)
@@ -1659,4 +1679,269 @@ class UIRenderer:
         menu_txt = self.font_tiny.render("o ESC para volver al inicio", True, COLOR_TEXT_MUTED)
         surface.blit(restart_txt, restart_txt.get_rect(center=(card.centerx, card.bottom - 52)))
         surface.blit(menu_txt, menu_txt.get_rect(center=(card.centerx, card.bottom - 24)))
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_tutorial_hud(
+        self,
+        surface: pygame.Surface,
+        player: Player,
+        step_number: int,
+        total_steps: int,
+        step_title: str,
+        step_desc: tuple[str, str],
+        checklist: list[tuple[str, bool]],
+        show_rgb_guide: bool,
+        show_complementary_guide: bool,
+        show_powerup_legend: bool,
+        step_done_timer: float,
+        combo_mult: int,
+        combo_kills: int,
+        elapsed_time: float,
+        mouse_pos: tuple[int, int] = (-100, -100),
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        """HUD interactivo del Tutorial: barra superior limpia, panel inferior y navegación."""
+        # 1) Barra superior compacta (misma altura que el HUD principal)
+        pygame.draw.rect(surface, COLOR_HUD_BG, (0, 0, SCREEN_WIDTH, HUD_HEIGHT))
+        pygame.draw.line(surface, COLOR_HUD_BORDER, (0, HUD_HEIGHT - 1), (SCREEN_WIDTH, HUD_HEIGHT - 1), 2)
+
+        # Corazones + etiqueta entrenamiento (izquierda)
+        lbl_hp = self.font_tiny.render("ENTRENAMIENTO", True, (112, 242, 224))
+        surface.blit(lbl_hp, (18, 8))
+        for i in range(player.max_hp):
+            draw_heart(surface, 32 + i * 34, 42, 17, filled=(i < player.hp))
+
+        # Indicador de Dash compacto
+        dash_rect = pygame.Rect(172, 22, 102, 26)
+        pygame.draw.rect(surface, (16, 26, 28), dash_rect, border_radius=7)
+        d_col = (128, 240, 232) if player.dash_ready else (62, 86, 98)
+        pygame.draw.rect(surface, d_col, dash_rect, 1, border_radius=7)
+        d_txt = self.font_tiny.render("DASH · Esp", True, COLOR_TEXT_PRIMARY if player.dash_ready else COLOR_TEXT_MUTED)
+        surface.blit(d_txt, d_txt.get_rect(center=dash_rect.center))
+
+        # Centro superior: Paso actual + Combo (útil en Paso 3)
+        hdr = self.font_heading.render(f"TUTORIAL  ·  Paso {step_number} / {total_steps}", True, COLOR_PURE_WHITE)
+        surface.blit(hdr, hdr.get_rect(center=(SCREEN_WIDTH // 2, 24)))
+        if combo_mult >= 2 or combo_kills > 0:
+            c_col = (255, 228, 92) if combo_mult >= 2 else (142, 192, 184)
+            c_lbl = self.font_tiny.render(f"COMBO x{combo_mult}  ({combo_kills} bajas seguidas)", True, c_col)
+            surface.blit(c_lbl, c_lbl.get_rect(center=(SCREEN_WIDTH // 2, 50)))
+        else:
+            sub_h = self.font_tiny.render(step_title, True, (132, 218, 206))
+            surface.blit(sub_h, sub_h.get_rect(center=(SCREEN_WIDTH // 2, 50)))
+
+        # Derecha superior: selector visual de luz activa (1·R, 2·G, 3·B)
+        sel_hdr = self.font_tiny.render("LUZ ACTIVA (1/2/3 · Rueda · Clic Der.)", True, COLOR_TEXT_MUTED)
+        surface.blit(sel_hdr, sel_hdr.get_rect(topright=(SCREEN_WIDTH - 20, 7)))
+        pill_w, pill_h, pill_gap = 68, 30, 8
+        start_x = SCREEN_WIDTH - 20 - (pill_w * 3 + pill_gap * 2)
+        for idx, ch in enumerate(CHANNEL_ORDER):
+            px = start_x + idx * (pill_w + pill_gap)
+            rect = pygame.Rect(px, 28, pill_w, pill_h)
+            col = CHANNEL_COLORS[ch]
+            active = player.selected_channel == ch
+            pygame.draw.rect(surface, (20, 28, 34) if active else (12, 17, 22), rect, border_radius=8)
+            pygame.draw.rect(surface, col if active else (46, 56, 72), rect, 2 if active else 1, border_radius=8)
+            pygame.draw.circle(surface, col, (rect.x + 15, rect.centery), 5)
+            t_lbl = self.font_small.render(f"{idx + 1}·{CHANNEL_LABELS[ch]}", True, COLOR_PURE_WHITE if active else COLOR_TEXT_MUTED)
+            surface.blit(t_lbl, t_lbl.get_rect(midleft=(rect.x + 25, rect.centery)))
+
+        # 2) Botones discretos de navegación del tutorial (esquina superior derecha bajo el HUD)
+        nav_rects = self.get_tutorial_nav_rects()
+        nav_specs = (
+            ("pause", "ESC · Pausa", (130, 170, 178)),
+            ("retry", "R · Reintentar", (255, 204, 96)),
+            ("skip", "Siguiente · TAB >", (110, 245, 205)),
+        )
+        for key, label, accent in nav_specs:
+            r = nav_rects[key]
+            hovered = r.collidepoint(mouse_pos)
+            pill = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+            bg_a = 228 if hovered else 188
+            pygame.draw.rect(pill, (14, 24, 24, bg_a), pill.get_rect(), border_radius=8)
+            pygame.draw.rect(pill, (*accent, 235 if hovered else 150), pill.get_rect(), 1, border_radius=8)
+            surface.blit(pill, r.topleft)
+            txt = self.font_tiny.render(label, True, COLOR_PURE_WHITE if hovered else accent)
+            surface.blit(txt, txt.get_rect(center=r.center))
+
+        # 3) Panel inferior semitransparente con descripción, checklist vivo y micro-guías
+        has_extra = show_rgb_guide or show_powerup_legend
+        card_w = 780
+        card_h = 122 + len(checklist) * 22 + (30 if has_extra else 0)
+        card_h = min(192, card_h)
+        card = pygame.Rect(0, 0, card_w, card_h)
+        card.midbottom = (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 14)
+
+        panel = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        done_flash = step_done_timer > 0.0
+        border_col = COLOR_VICTORY if done_flash else (74, 146, 136)
+        pygame.draw.rect(panel, (10, 18, 19, 224), panel.get_rect(), border_radius=14)
+        pygame.draw.rect(panel, (*border_col, 238), panel.get_rect(), 2, border_radius=14)
+        surface.blit(panel, card.topleft)
+
+        # Cabecera del panel: Título + barra de progreso de 8 segmentos
+        title_col = COLOR_VICTORY if done_flash else COLOR_PURE_WHITE
+        title_txt = "¡PASO COMPLETADO!" if done_flash else f"Paso {step_number}/{total_steps} — {step_title}"
+        t_surf = self.font_heading.render(title_txt, True, title_col)
+        surface.blit(t_surf, (card.x + 20, card.y + 11))
+
+        # Barra discreta de 8 segmentos a la derecha
+        seg_w, seg_h, seg_gap = 20, 7, 5
+        total_prog_w = total_steps * seg_w + (total_steps - 1) * seg_gap
+        prog_x = card.right - 20 - total_prog_w
+        prog_y = card.y + 19
+        for i in range(total_steps):
+            sx = prog_x + i * (seg_w + seg_gap)
+            if i < step_number - 1 or (i == step_number - 1 and done_flash):
+                scol = COLOR_VICTORY
+            elif i == step_number - 1:
+                scol = (110, 232, 238)
+            else:
+                scol = (36, 52, 54)
+            pygame.draw.rect(surface, scol, (sx, prog_y, seg_w, seg_h), border_radius=3)
+
+        pygame.draw.line(surface, (36, 62, 58), (card.x + 18, card.y + 40), (card.right - 18, card.y + 40), 1)
+
+        # Descripción concisa (máximo 2 líneas)
+        y_cursor = card.y + 47
+        for line in step_desc:
+            d_surf = self.font_small.render(line, True, COLOR_TEXT_PRIMARY)
+            surface.blit(d_surf, (card.x + 20, y_cursor))
+            y_cursor += 19
+
+        # Checklist en vivo con íconos ✓ en verde
+        y_cursor += 4
+        for item_text, is_done in checklist:
+            box = pygame.Rect(card.x + 22, y_cursor + 1, 15, 15)
+            if is_done:
+                pygame.draw.rect(surface, (28, 96, 62), box, border_radius=4)
+                pygame.draw.rect(surface, COLOR_VICTORY, box, 1, border_radius=4)
+                # Marca de verificación ✓
+                check_pts = [(box.x + 3, box.y + 8), (box.x + 6, box.y + 11), (box.x + 12, box.y + 4)]
+                pygame.draw.lines(surface, COLOR_PURE_WHITE, False, check_pts, 2)
+                lbl = self.font_small.render(item_text, True, COLOR_VICTORY)
+            else:
+                pygame.draw.rect(surface, (18, 28, 32), box, border_radius=4)
+                pygame.draw.rect(surface, (96, 134, 132), box, 1, border_radius=4)
+                lbl = self.font_small.render(item_text, True, (226, 236, 234))
+            surface.blit(lbl, (box.right + 10, y_cursor))
+            y_cursor += 21
+
+        # Micro-guía visual de Combinaciones RGB (Pasos 2 y 5)
+        if show_rgb_guide:
+            y_cursor += 3
+            strip_rect = pygame.Rect(card.x + 18, y_cursor, card.w - 36, 24)
+            pygame.draw.rect(surface, (16, 28, 30), strip_rect, border_radius=6)
+            pygame.draw.rect(surface, (46, 82, 78), strip_rect, 1, border_radius=6)
+
+            if show_complementary_guide:
+                entries = (
+                    ((255, 242, 52), "Amarillo → falta 3·Azul", CHANNEL_COLORS["b"]),
+                    ((48, 242, 255), "Cian → falta 1·Rojo", CHANNEL_COLORS["r"]),
+                    ((252, 62, 242), "Magenta → falta 2·Verde", CHANNEL_COLORS["g"]),
+                )
+                step_x = strip_rect.w // len(entries)
+                for i, (src_col, label, need_col) in enumerate(entries):
+                    ex = strip_rect.x + 16 + i * step_x
+                    cy = strip_rect.centery
+                    pygame.draw.circle(surface, src_col, (ex, cy), 5)
+                    pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex, cy), 5, 1)
+                    txt = self.font_tiny.render(label, True, need_col)
+                    surface.blit(txt, txt.get_rect(midleft=(ex + 10, cy)))
+            else:
+                entries_rgb = (
+                    ((255, 242, 52), "R+G = Amarillo"),
+                    ((48, 242, 255), "G+B = Cian"),
+                    ((252, 62, 242), "R+B = Magenta"),
+                    (COLOR_PURE_WHITE, "R+G+B = Blanco (Purifica)"),
+                )
+                cx_draw = strip_rect.x + 16
+                cy = strip_rect.centery
+                for res_col, label in entries_rgb:
+                    pygame.draw.circle(surface, res_col, (cx_draw, cy), 5)
+                    pygame.draw.circle(surface, (220, 230, 240), (cx_draw, cy), 5, 1)
+                    txt = self.font_tiny.render(label, True, res_col)
+                    tr = txt.get_rect(midleft=(cx_draw + 9, cy))
+                    surface.blit(txt, tr)
+                    cx_draw = tr.right + 22
+
+        # Micro-leyenda visual de los 3 Power-ups (Paso 7)
+        elif show_powerup_legend:
+            y_cursor += 3
+            strip_rect = pygame.Rect(card.x + 18, y_cursor, card.w - 36, 24)
+            pygame.draw.rect(surface, (16, 28, 30), strip_rect, border_radius=6)
+            pygame.draw.rect(surface, (76, 98, 72), strip_rect, 1, border_radius=6)
+            rb_col = hsv_color((elapsed_time * 0.9) % 1.0, 0.9, 1.0)
+            pu_entries = (
+                (rb_col, "Arcoíris: prismático + escudo 3s"),
+                ((64, 246, 255), "Sobrecarga: ∞ energía + vel."),
+                ((255, 236, 130), "Pulso Blanco: onda 2 colores"),
+            )
+            step_x = strip_rect.w // len(pu_entries)
+            for i, (pcol, label) in enumerate(pu_entries):
+                ex = strip_rect.x + 16 + i * step_x
+                cy = strip_rect.centery
+                pygame.draw.circle(surface, pcol, (ex, cy), 5)
+                pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex, cy), 5, 1)
+                txt = self.font_tiny.render(label, True, pcol)
+                surface.blit(txt, txt.get_rect(midleft=(ex + 10, cy)))
+
+        self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)
+
+    def draw_tutorial_complete_screen(
+        self,
+        surface: pygame.Surface,
+        selected_index: int,
+        elapsed_time: float,
+        sfx_enabled: bool = True,
+        sfx_muted: bool = False,
+        sfx_hovered: bool = False,
+    ) -> None:
+        """Panel final del tutorial con botones JUGAR RONDA 1 y VOLVER AL MENÚ."""
+        overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((*NIGHT_TINT_COLOR, 206))
+        surface.blit(overlay, (0, 0))
+        self._draw_menu_fireflies(surface, elapsed_time, intensity=1.0)
+
+        card = pygame.Rect(0, 0, 560, 320)
+        card.center = (SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2)
+        card_surf = pygame.Surface((card.w, card.h), pygame.SRCALPHA)
+        pygame.draw.rect(card_surf, (11, 20, 19, 244), card_surf.get_rect(), border_radius=16)
+        pygame.draw.rect(card_surf, (*COLOR_VICTORY, 238), card_surf.get_rect(), 2, border_radius=16)
+        surface.blit(card_surf, card.topleft)
+
+        heading = self.font_title.render("¡ENTRENAMIENTO COMPLETADO!", True, COLOR_VICTORY)
+        # Escalar ligeramente si el título es muy ancho
+        if heading.get_width() > card.w - 36:
+            heading = self.font_heading.render("¡ENTRENAMIENTO COMPLETADO!", True, COLOR_VICTORY)
+        surface.blit(heading, heading.get_rect(center=(card.centerx, card.y + 54)))
+
+        sub1 = self.font_body.render(
+            "Ya dominas la mezcla RGB, espejos, enemigos, power-ups y el Jefe Final.",
+            True,
+            COLOR_TEXT_PRIMARY,
+        )
+        sub2 = self.font_tiny.render(
+            "¿Listo para purificar el bosque y enfrentar al Tigre de Sombras?",
+            True,
+            COLOR_TEXT_MUTED,
+        )
+        surface.blit(sub1, sub1.get_rect(center=(card.centerx, card.y + 104)))
+        surface.blit(sub2, sub2.get_rect(center=(card.centerx, card.y + 130)))
+        pygame.draw.line(surface, (44, 78, 70), (card.x + 42, card.y + 150), (card.right - 42, card.y + 150), 1)
+
+        accents = (COLOR_VICTORY, (140, 210, 245))
+        rects = self.get_tutorial_complete_rects()
+        for idx, (label, rect) in enumerate(zip(TUTORIAL_COMPLETE_OPTIONS, rects)):
+            self._draw_menu_button(
+                surface,
+                rect,
+                label,
+                selected=(idx == selected_index),
+                elapsed_time=elapsed_time,
+                accent_color=accents[idx % len(accents)],
+            )
+
         self.draw_sfx_indicator(surface, sfx_enabled, sfx_muted, hovered=sfx_hovered)

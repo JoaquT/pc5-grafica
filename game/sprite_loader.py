@@ -32,7 +32,7 @@ SHADOW_GHOST_SPRITE_HEIGHT = 64    # Fantasma común perseguidor (agrandado para
 SHADOW_SHOOTER_SPRITE_HEIGHT = 76  # Fantasma tirador / "Voz" (más alto y estilizado)
 MINI_ECO_SPRITE_SIZE = 44          # Mini-Eco (agrandado para lectura rápida de sus 2 colores)
 ECO_VIRAL_SPRITE_SIZE = 74         # Eco Viral (agrandado manteniendo silueta flotante nítida)
-HELL_KNIGHT_SPRITE_HEIGHT = 114    # Hell Knight tanque (presencia imponente)
+ESTRUENDO_SPRITE_HEIGHT = 116      # Estruendo tanque (presencia imponente)
 BOSS_TIGER_SPRITE_SIZE = 154       # Tigre de Sombras (Jefe Final imponente)
 ILLUSION_TIGER_SPRITE_SIZE = 112   # Copias de "Los 3 Tigres" (~73% del jefe)
 
@@ -125,7 +125,7 @@ def _to_bright_grayscale(surface: pygame.Surface, boost_dark: bool = False) -> p
     """Convierte un sprite/hoja a escala de grises de alto contraste (pygame + LUT, sin numpy).
 
     Eleva la luminancia del cuerpo para que tintes G/B/Cian/Amarillo/Blanco brillen con claridad
-    incluso sobre sprites originalmente rojo lava (Hell Knight) o índigo oscuro (Tigre / Eco).
+    incluso sobre sprites originalmente oscuros (Estruendo / Tigre / Eco).
     """
     gray_surf = pygame.transform.grayscale(surface)
     raw = pygame.image.tobytes(gray_surf, "RGBA")
@@ -233,7 +233,7 @@ class SpriteAssets:
         # Cada entrada: {"full": Surf, "trunk": Surf, "canopy": Surf, "trunk_y_offset": int, "canopy_y_offset": int, "width": int, "height": int}
         self.tree_variants: list[dict[str, object]] = []
 
-        # Partículas de polvo (Dash y aterrizaje de Hell Knight)
+        # Partículas de polvo (Dash y aterrizaje de Estruendo)
         self.dust_frames_dash: list[pygame.Surface] = []
         self.dust_frames_slam: list[pygame.Surface] = []
 
@@ -247,9 +247,9 @@ class SpriteAssets:
         # slime_rgb_cache[scale][state_key][direction] -> list[pygame.Surface]
         self.slime_rgb_cache: dict[int, dict[object, dict[str, list[pygame.Surface]]]] = {}
 
-        # Caches pre-generados de las 4 hojas personalizadas (0 impacto en FPS):
-        # hell_knight_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
-        self.hell_knight_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
+        # Caches pre-generados de las hojas personalizadas (0 impacto en FPS):
+        # estruendo_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
+        self.estruendo_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
         # eco_viral_cache[state_key][row_idx][dir_lr] -> list[pygame.Surface]
         self.eco_viral_cache: dict[object, dict[int, dict[str, list[pygame.Surface]]]] = {}
         # eco_viral_split_frames[dir_lr] -> list[pygame.Surface] (animación de ruptura fila 2)
@@ -290,8 +290,8 @@ class SpriteAssets:
         return self.pixel_scale in self.slime_rgb_cache
 
     @property
-    def has_hell_knight(self) -> bool:
-        return (False, False, False) in self.hell_knight_cache
+    def has_estruendo(self) -> bool:
+        return (False, False, False) in self.estruendo_cache
 
     @property
     def has_eco_viral(self) -> bool:
@@ -353,7 +353,7 @@ class SpriteAssets:
         # Cargar las hojas personalizadas limpias (con tolerancia a fallos sobre Mystic Woods)
         self._load_custom_metadata()
         self._load_custom_player()
-        self._load_custom_hell_knight()
+        self._load_custom_estruendo()
         self._load_custom_eco_viral()
         self._load_custom_mini_eco()
         self._load_custom_boss_tiger()
@@ -802,21 +802,21 @@ class SpriteAssets:
         self.player_dash_ghosts["down"] = self.player_dash_ghosts["right"]
         self.player_dash_ghosts["up"] = self.player_dash_ghosts["right"]
 
-    def _load_custom_hell_knight(self) -> None:
-        sheet = self._load_custom_image("hell_knight.png")
+    def _load_custom_estruendo(self) -> None:
+        sheet = self._load_custom_image("estruendo.png")
         if sheet is None:
             return
-        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("hell_knight", HELL_KNIGHT_SPRITE_HEIGHT, 92)
+        rows, cols, cell_w, cell_h, scale = self._sheet_scale_ratio("estruendo", ESTRUENDO_SPRITE_HEIGHT, 96)
         if cell_w <= 0 or cell_h <= 0:
             cell_w = sheet.get_width() // max(1, cols)
             cell_h = sheet.get_height() // max(1, rows)
-        bright_native = _boost_native_readability(sheet, gain=1.22, lift=12.0, gamma=0.88)
+        bright_native = _boost_native_readability(sheet, gain=1.24, lift=14.0, gamma=0.86)
         gray_sheet = _to_bright_grayscale(sheet, boost_dark=True)
         native_grid = self._slice_custom_grid(bright_native, rows, cols, cell_w, cell_h, target_scale=scale)
         gray_grid = self._slice_custom_grid(gray_sheet, rows, cols, cell_w, cell_h, target_scale=scale)
         if len(native_grid) < 4:
             return
-        self.hell_knight_cache = self._build_rgb_row_cache(
+        self.estruendo_cache = self._build_rgb_row_cache(
             native_grid,
             gray_grid,
             extra_tints={
@@ -1026,14 +1026,14 @@ class SpriteAssets:
     def get_shadow_shooter_death_frames(self, facing_right: bool) -> list[pygame.Surface]:
         return self.shadow_shooter_death_frames.get("right" if facing_right else "left", [])
 
-    def get_hell_knight_frame(
+    def get_estruendo_frame(
         self,
         state_key: object,
         row: int,
         facing_right: bool,
         frame_index: int,
     ) -> pygame.Surface | None:
-        by_row = self.hell_knight_cache.get(state_key) or self.hell_knight_cache.get((False, False, False))
+        by_row = self.estruendo_cache.get(state_key) or self.estruendo_cache.get((False, False, False))
         if not by_row:
             return None
         by_dir = by_row.get(row) or by_row.get(0)

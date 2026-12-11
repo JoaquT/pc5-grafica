@@ -35,15 +35,15 @@
         "hurt_death"
       ]
     },
-    "hell_knight": {
-      "source": "assets/music/sprites/hell_knight.webp",
-      "output": "assets/sprites/custom_clean/hell_knight.png",
+    "estruendo": {
+      "source": "assets/sprites/estruendo.webp",
+      "output": "assets/sprites/custom_clean/estruendo.png",
       "rows": 4,
       "cols": 4,
       "frames": 16,
-      "cell_w": 126,
-      "cell_h": 110,
-      "canonical_body_px": 92,
+      "cell_w": 122,
+      "cell_h": 108,
+      "canonical_body_px": 96,
       "align": "bottom",
       "row_names": [
         "walk_prep",

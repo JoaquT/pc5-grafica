@@ -14,6 +14,7 @@ if sys.platform == "emscripten":
         import platform
 
         platform.window.canvas.style.imageRendering = "pixelated"
+        platform.window.canvas.oncontextmenu = lambda _evt=None: False
     except Exception:
         pass
 

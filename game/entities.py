@@ -80,8 +80,8 @@ from game.settings import (
     FLANK_SWITCH_DISTANCE,
     FRAGMENT_BULLET_RADIUS,
     GREEN_SLOW_FACTOR,
-    HELL_KNIGHT_SEPARATION_FORCE,
-    HELL_KNIGHT_SEPARATION_RADIUS,
+    ESTRUENDO_SEPARATION_FORCE,
+    ESTRUENDO_SEPARATION_RADIUS,
     HUD_HEIGHT,
     ILLUSION_COLOR_DURATION,
     ILLUSION_CONVERGE_DURATION,
@@ -2479,8 +2479,8 @@ class Enemy:
         pull_x = 0.0
         pull_y = 0.0
         sep_r_sq = SEPARATION_RADIUS * SEPARATION_RADIUS
-        hk_sep_r_sq = HELL_KNIGHT_SEPARATION_RADIUS * HELL_KNIGHT_SEPARATION_RADIUS
-        is_self_hk = self.behavior == "jumper"
+        estruendo_sep_r_sq = ESTRUENDO_SEPARATION_RADIUS * ESTRUENDO_SEPARATION_RADIUS
+        is_self_estruendo = self.behavior == "jumper"
         mag_r_sq = MAGENTA_PULL_RADIUS * MAGENTA_PULL_RADIUS
         mag_min_sq = 24.0 * 24.0
         for other in neighbors:
@@ -2491,8 +2491,8 @@ class Enemy:
             odist_sq = odx * odx + ody * ody
             if odist_sq < 1e-6:
                 continue
-            hk_pair = is_self_hk and other.behavior == "jumper"
-            cur_sep_r_sq = hk_sep_r_sq if hk_pair else sep_r_sq
+            estruendo_pair = is_self_estruendo and other.behavior == "jumper"
+            cur_sep_r_sq = estruendo_sep_r_sq if estruendo_pair else sep_r_sq
             need_sep = odist_sq < cur_sep_r_sq
             need_mag = other.magnet_timer > 0.0 and mag_min_sq < odist_sq <= mag_r_sq
             if not (need_sep or need_mag):
@@ -2500,10 +2500,10 @@ class Enemy:
             odist = math.sqrt(odist_sq)
             inv_odist = 1.0 / odist
             if need_sep:
-                if hk_pair:
-                    inv_strength = min(3.8, (HELL_KNIGHT_SEPARATION_RADIUS - odist) / max(18.0, odist))
-                    sep_x += odx * inv_odist * inv_strength * HELL_KNIGHT_SEPARATION_FORCE
-                    sep_y += ody * inv_odist * inv_strength * HELL_KNIGHT_SEPARATION_FORCE
+                if estruendo_pair:
+                    inv_strength = min(3.8, (ESTRUENDO_SEPARATION_RADIUS - odist) / max(18.0, odist))
+                    sep_x += odx * inv_odist * inv_strength * ESTRUENDO_SEPARATION_FORCE
+                    sep_y += ody * inv_odist * inv_strength * ESTRUENDO_SEPARATION_FORCE
                 else:
                     inv_strength = min(3.2, (SEPARATION_RADIUS - odist) / max(12.0, odist))
                     sep_x += odx * inv_odist * inv_strength * SEPARATION_FORCE
@@ -3041,7 +3041,7 @@ class Enemy:
 
 
 class JumperEnemy(Enemy):
-    """Enemigo tanque saltador estilo Hell Knight (solo Ronda 1).
+    """Enemigo tanque saltador Estruendo (solo Ronda 1).
 
     Requiere JUMPER_RGB_CYCLES (2) ciclos RGB->Blanco para morir y ejecuta
     un salto en 3 fases (preparación -> vuelo parabólico -> impacto + recuperación).
@@ -3376,36 +3376,44 @@ class JumperEnemy(Enemy):
         if self.purifying or self.armor_crack_flash > 0.22:
             g_col, g_a = COLOR_PURE_WHITE, 180
         elif self.leap_state == "prep":
-            g_col, g_a = (255, 86, 78), 145
+            g_col, g_a = (225, 92, 245), 145
         elif is_lit:
             g_col, g_a = color, 75 + 28 * self.rgb.active_count()
         else:
-            g_col, g_a = (138, 42, 92), 88
+            g_col, g_a = (138, 66, 205), 92
         pygame.draw.circle(glow, (*g_col, g_a), (glow_r + 2, glow_r + 2), glow_r)
         surface.blit(glow, (int(sx) - glow_r - 2, int(sy) - glow_r - 2))
 
-        # Sprite pixel art personalizado de Hell Knight (4 filas x 4 columnas, 0 escalado en tiempo real)
+        # Sprite pixel art personalizado de Estruendo (4 filas x 4 columnas, 0 escalado en tiempo real)
         if USE_PIXEL_ART_CHARACTERS:
             assets = get_sprite_assets()
-            if assets.has_hell_knight:
+            if assets.has_estruendo:
                 if self.dark_flash_timer > 0.12:
-                    hk_state: object = "dark_flash"
+                    estruendo_state: object = "dark_flash"
                 elif self.purifying or self.armor_crack_flash > 0.22:
-                    hk_state = "white_flash"
+                    estruendo_state = "white_flash"
                 else:
-                    hk_state = (
+                    estruendo_state = (
                         self.rgb.is_active("r"),
                         self.rgb.is_active("g"),
                         self.rgb.is_active("b"),
                     )
 
                 if self.leap_state == "air":
-                    # Fila 1 (0-3): salto en el aire sincronizado con la parábola
-                    prog = 1.0 - max(0.0, self.leap_timer / max(0.01, JUMPER_AIR_DURATION))
-                    row_idx = 1
-                    frame_idx = min(3, int(max(0.0, min(0.999, prog)) * 4))
+                    # Fila 1 (0-3) -> Fila 2 (0) en descenso final sincronizado con la parábola
+                    prog = max(0.0, min(0.999, 1.0 - max(0.0, self.leap_timer / max(0.01, JUMPER_AIR_DURATION))))
+                    if prog < 0.22:
+                        row_idx, frame_idx = 1, 0
+                    elif prog < 0.48:
+                        row_idx, frame_idx = 1, 1
+                    elif prog < 0.68:
+                        row_idx, frame_idx = 1, 2
+                    elif prog < 0.85:
+                        row_idx, frame_idx = 1, 3
+                    else:
+                        row_idx, frame_idx = 2, 0
                 elif self.armor_crack_flash > 0.0:
-                    # Fila 3 (0-3): aturdimiento/daño al perder el 1er ciclo RGB
+                    # Fila 3 (0-3): impacto/aturdimiento al perder el 1er ciclo RGB
                     prog = 1.0 - max(0.0, self.armor_crack_flash / 0.45)
                     row_idx = 3
                     frame_idx = min(3, int(max(0.0, min(0.999, prog)) * 4))
@@ -3413,16 +3421,16 @@ class JumperEnemy(Enemy):
                     elapsed_rec = max(0.0, JUMPER_RECOVER_DURATION - self.leap_timer)
                     impact_dur = min(0.42, JUMPER_RECOVER_DURATION * 0.5)
                     if elapsed_rec < impact_dur:
-                        # Fila 2 (0-3): aterrizaje e impacto con onda expansiva
+                        # Fila 2 (1-3): impacto con anillo, onda expansiva y humo al aterrizar
                         row_idx = 2
-                        frame_idx = min(3, int((elapsed_rec / max(0.01, impact_dur)) * 4))
+                        frame_idx = 1 + min(2, int((elapsed_rec / max(0.01, impact_dur)) * 3))
                     else:
-                        # Fila 3 (0-3): recuperación/aturdimiento tras caer
+                        # Fila 3 (2-3): breve aturdimiento y reincorporación tras el golpe
                         row_idx = 3
                         rec_prog = (elapsed_rec - impact_dur) / max(0.01, JUMPER_RECOVER_DURATION - impact_dur)
-                        frame_idx = min(3, int(max(0.0, min(0.999, rec_prog)) * 4))
+                        frame_idx = 2 if rec_prog < 0.52 else 3
                 elif self.leap_state == "prep":
-                    # Fila 0 (2-3): preparación / telegrafiado antes del salto
+                    # Fila 0 (2-3): preparación / carga con vórtice antes del salto
                     prog = 1.0 - max(0.0, self.leap_timer / max(0.01, JUMPER_PREP_DURATION))
                     row_idx = 0
                     frame_idx = 2 if prog < 0.52 else 3
@@ -3430,11 +3438,11 @@ class JumperEnemy(Enemy):
                     row_idx = 3
                     frame_idx = 1
                 else:
-                    # Fila 0 (0-1): caminata/avance pesado
+                    # Fila 0 (0-1): avance flotante pesado
                     row_idx = 0
                     frame_idx = int(self.age * 5.2 + self.phase_offset) % 2
 
-                spr = assets.get_hell_knight_frame(hk_state, row_idx, self.facing_right, frame_idx)
+                spr = assets.get_estruendo_frame(estruendo_state, row_idx, self.facing_right, frame_idx)
                 if spr is not None:
                     sw_s, sh_s = spr.get_size()
                     if not self.is_airborne:
@@ -3446,7 +3454,7 @@ class JumperEnemy(Enemy):
                             else (COLOR_WARNING if self.leap_state == "prep" else color)
                         )
                         pygame.draw.circle(surface, ring_col, (int(sx), int(sy)), int(self.radius + 14), 2)
-                    # Alinear pies sobre el suelo en tierra, o centrado en el aire
+                    # Alinear base sobre el suelo en tierra, o centrado en el aire
                     blit_y = (int(sy) - sh_s // 2) if self.is_airborne else (int(sy) - sh_s + 36)
                     surface.blit(spr, (int(sx) - sw_s // 2, blit_y))
 
@@ -3465,7 +3473,7 @@ class JumperEnemy(Enemy):
                         self.rgb.draw_indicators(surface, sx, sy, self.radius + 14, elapsed_time, thickness=3)
                     return
 
-        # Silueta pesada, angular y con cuernos (estilo Hell Knight)
+        # Silueta pesada de respaldo procedural (Estruendo)
         body_pts = _rotate_points(
             [
                 (r * 1.05, -r * 0.36),
@@ -3556,11 +3564,11 @@ class JumperEnemy(Enemy):
         if sx < -r - 30 or sx > sw + r + 30 or sy < -r - 30 or sy > sh + r + 30:
             return
 
-        # Si el sprite pixel art de Hell Knight está activo, ya incluye ojos ardientes;
+        # Si el sprite pixel art de Estruendo está activo, ya incluye ojos brillantes;
         # solo dibujamos la barra de resistencia de 2 ciclos bien alineada sobre su cabeza.
-        use_custom_hk = USE_PIXEL_ART_CHARACTERS and get_sprite_assets().has_hell_knight
-        if not use_custom_hk:
-            # Ojos intensos direccionales estilo Hell Knight mirando activamente al jugador
+        use_custom_estruendo = USE_PIXEL_ART_CHARACTERS and get_sprite_assets().has_estruendo
+        if not use_custom_estruendo:
+            # Ojos intensos direccionales de respaldo mirando activamente al jugador
             ang = self.look_angle
             cos_a = math.cos(ang)
             sin_a = math.sin(ang)
@@ -3580,12 +3588,12 @@ class JumperEnemy(Enemy):
                 pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex + px_off, ey + py_off), 2)
 
         # Barra de resistencia de 2 segmentos sobre su cabeza
-        seg_w = 20 if use_custom_hk else 18
-        seg_h = 6 if use_custom_hk else 5
+        seg_w = 20 if use_custom_estruendo else 18
+        seg_h = 6 if use_custom_estruendo else 5
         gap = 4
         total_w = seg_w * self.max_cycles + gap * (self.max_cycles - 1)
         bx = int(sx - total_w * 0.5)
-        by = int(sy - (82 if use_custom_hk else (r + 16)))
+        by = int(sy - (90 if use_custom_estruendo else (r + 16)))
         pygame.draw.rect(surface, (14, 14, 22), (bx - 2, by - 2, total_w + 4, seg_h + 4), border_radius=3)
         for i in range(self.max_cycles):
             rx = bx + i * (seg_w + gap)

@@ -67,8 +67,8 @@ from game.settings import (
     JUMPER_SPEED,
     MAX_ACTIVE_PUDDLES,
     MAX_CONCURRENT_ENEMIES,
-    MAX_CONCURRENT_HELL_KNIGHTS,
-    MAX_CONCURRENT_HELL_KNIGHTS_SURGE,
+    MAX_CONCURRENT_ESTRUENDOS,
+    MAX_CONCURRENT_ESTRUENDOS_SURGE,
     MAX_CONCURRENT_VIRAL_ECHOES,
     MAX_CONCURRENT_VIRAL_ECHOES_SURGE,
     MAX_DT,
@@ -121,7 +121,8 @@ from game.settings import (
 )
 from game.sound import SoundManager, pre_init_audio
 from game.sprite_loader import get_sprite_assets
-from game.ui import MAIN_MENU_OPTIONS, PAUSE_MENU_OPTIONS, UIRenderer
+from game.tutorial import TOTAL_TUTORIAL_STEPS, TutorialManager
+from game.ui import MAIN_MENU_OPTIONS, PAUSE_MENU_OPTIONS, TUTORIAL_COMPLETE_OPTIONS, UIRenderer
 
 
 def _bullet_hits_circle(bullet: Bullet, cx: float, cy: float, radius: float) -> bool:
@@ -173,6 +174,8 @@ class Game:
         self.running = True
         self.state = GameState.START
         self.instructions_return_state = GameState.START
+        self.pause_return_state = GameState.PLAYING
+        self.tutorial = TutorialManager()
         self.elapsed_time = 0.0
         self.sim_time = 0.0
         self.menu_index = 0
@@ -256,6 +259,8 @@ class Game:
     def start_new_game(self) -> None:
         self.state = GameState.PLAYING
         self.instructions_return_state = GameState.START
+        self.pause_return_state = GameState.PLAYING
+        self.tutorial.completed = False
         self.player = Player(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5)
         self.camera.center_on(self.player.x, self.player.y)
         self.pillars = self._build_prism_pillars()
@@ -301,6 +306,37 @@ class Game:
         self.sound.set_music_pause(False)
         self.sound.play_music("ronda1_action", fade_ms=400)
         self._start_round_1()
+
+    def start_tutorial(self) -> None:
+        """Inicia el tutorial secuencial e interactivo de 8 pasos en el claro del bosque."""
+        self.state = GameState.TUTORIAL
+        self.instructions_return_state = GameState.START
+        self.pause_return_state = GameState.TUTORIAL
+        self.player = Player(WORLD_WIDTH * 0.5 - 150.0, WORLD_HEIGHT * 0.5)
+        self.pillars = []
+        self.forest.generate([], (WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5))
+        self.time_remaining = MAX_GAME_TIME
+        self.sim_time = 0.0
+        self.pause_index = 0
+        self.score = 0
+        self.combo_kills = 0
+        self.combo_timer = 0.0
+        self.max_combo_kills = 0
+        self.max_combo_mult = 1
+        self.round1_midpoint_triggered = False
+        self.round1_surge_blend = 0.0
+        self.purified_count = 0
+        self.defeat_reason = ""
+        self.victory_reason = ""
+        self.victory_pending = False
+        self.victory_delay_timer = 0.0
+        self.hitstop_timer = 0.0
+        self.arena_flash_timer = 0.0
+        self.damage_vignette_timer = 0.0
+        self.banner_timer = 0.0
+        self.sound.set_music_pause(False)
+        self.sound.play_music("bosque", fade_ms=500)
+        self.tutorial.start(self)
 
     def _trigger_shake(self, duration: float, intensity: float) -> None:
         self.camera.trigger_shake(duration, intensity)
@@ -453,9 +489,9 @@ class Game:
         active_jumpers = sum(1 for e in self.enemies if e.alive and e.behavior == "jumper")
         active_virals = sum(1 for e in self.enemies if e.alive and e.behavior == "viral")
         max_jumpers = (
-            MAX_CONCURRENT_HELL_KNIGHTS_SURGE
+            MAX_CONCURRENT_ESTRUENDOS_SURGE
             if self.round1_midpoint_triggered
-            else MAX_CONCURRENT_HELL_KNIGHTS
+            else MAX_CONCURRENT_ESTRUENDOS
         )
         max_virals = (
             MAX_CONCURRENT_VIRAL_ECHOES_SURGE
@@ -464,7 +500,7 @@ class Game:
         )
 
         if not self.round1_midpoint_triggered and progress < 0.30:
-            # Arranque frenético: Hell Knights y Ecos Virales presentes desde el segundo 0
+            # Arranque frenético: Estruendos y Ecos Virales presentes desde el segundo 0
             weights = [
                 ("chase", 0.34),
                 ("zigzag", 0.18),
@@ -481,7 +517,7 @@ class Game:
                 ("jumper", 0.15),
             ]
         elif progress < 0.78:
-            # Tras el punto de giro del 50%: mayor presión de Hell Knights y Ecos Virales
+            # Tras el punto de giro del 50%: mayor presión de Estruendos y Ecos Virales
             weights = [
                 ("chase", 0.18),
                 ("zigzag", 0.14),
@@ -578,7 +614,7 @@ class Game:
         self._trigger_shake(0.34, 6.2)
         self._show_banner(
             "¡EL RUMOR SE EXTIENDE!",
-            "La oscuridad se intensifica · Más Hell Knights y Ecos Virales",
+            "La oscuridad se intensifica · Más Estruendos y Ecos Virales",
             duration=2.6,
         )
         self.shockwaves.append(
@@ -780,28 +816,34 @@ class Game:
             FloatingText(enemy.x, enemy.y - enemy.radius - 10, label, col, lifetime=0.95)
         )
 
-        # Punto de giro al 50% de la meta de Ronda 1
+        # Punto de giro al 50% de la meta de Ronda 1 (solo en partida normal)
         if (
-            not self.round1_midpoint_triggered
+            self.state == GameState.PLAYING
+            and not self.round1_midpoint_triggered
             and self.score >= int(ROUND1_TARGET_SCORE * ROUND1_MIDPOINT_RATIO)
             and self.score < ROUND1_TARGET_SCORE
         ):
             self._trigger_round1_midpoint()
 
     def _pause_game(self) -> None:
-        if self.state == GameState.PLAYING and not self.victory_pending:
+        if self.state in (GameState.PLAYING, GameState.TUTORIAL) and not self.victory_pending:
+            if self.state == GameState.TUTORIAL and self.tutorial.completed:
+                return
+            self.pause_return_state = self.state
             self.state = GameState.PAUSED
             self.pause_index = 0
             self.sound.set_music_pause(True)
 
     def _resume_game(self, from_mouse: bool = False) -> None:
         if self.state == GameState.PAUSED:
-            self.state = GameState.PLAYING
+            self.state = self.pause_return_state
             self.sound.set_music_pause(False)
 
     def _return_to_main_menu(self) -> None:
         self.state = GameState.START
         self.instructions_return_state = GameState.START
+        self.pause_return_state = GameState.PLAYING
+        self.tutorial.completed = False
         self.menu_index = 0
         self.sound.set_music_pause(False)
         self.sound.play_music("bosque", fade_ms=600)
@@ -810,9 +852,11 @@ class Game:
         if index == 0:
             self.start_new_game()
         elif index == 1:
+            self.start_tutorial()
+        elif index == 2:
             self.instructions_return_state = GameState.START
             self.state = GameState.INSTRUCTIONS
-        elif index == 2:
+        elif index == 3:
             self.state = GameState.CONTROLS
 
     def _activate_pause_menu_option(self, index: int, from_mouse: bool = False) -> None:
@@ -822,7 +866,10 @@ class Game:
             self.instructions_return_state = GameState.PAUSED
             self.state = GameState.INSTRUCTIONS
         elif index == 2:
-            self.start_new_game()
+            if self.pause_return_state == GameState.TUTORIAL:
+                self.start_tutorial()
+            else:
+                self.start_new_game()
         elif index == 3:
             self._return_to_main_menu()
 
@@ -879,9 +926,14 @@ class Game:
                         if rect.collidepoint(event.pos):
                             self.pause_index = idx
                             break
+                elif self.state == GameState.TUTORIAL and self.tutorial.completed:
+                    for idx, rect in enumerate(self.ui.get_tutorial_complete_rects()):
+                        if rect.collidepoint(event.pos):
+                            self.tutorial.completion_menu_index = idx
+                            break
 
             elif event.type == pygame.KEYDOWN:
-                if IS_WEB and not self._web_audio_unlocked:
+                if IS_WEB:
                     self._web_audio_unlocked = True
                     self.sound.ensure_music_playing()
                 if event.key == pygame.K_F11 or (
@@ -891,7 +943,17 @@ class Game:
                         self.toggle_fullscreen()
                     continue
                 if event.key == pygame.K_m:
-                    self.sound.toggle_mute()
+                    muted = self.sound.toggle_mute()
+                    if self.state in (GameState.PLAYING, GameState.TUTORIAL):
+                        self.floating_texts.append(
+                            FloatingText(
+                                self.player.x,
+                                self.player.y - 42,
+                                "AUDIO SILENCIADO [M]" if muted else "AUDIO ACTIVADO [M]",
+                                COLOR_WARNING if muted else COLOR_VICTORY,
+                                lifetime=1.0,
+                            )
+                        )
                     continue
 
                 if self.state == GameState.START:
@@ -913,8 +975,29 @@ class Game:
                     if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE, pygame.K_RETURN, pygame.K_SPACE):
                         self.state = GameState.START
 
-                elif self.state == GameState.PLAYING:
-                    if event.key in (pygame.K_1, pygame.K_KP1):
+                elif self.state == GameState.TUTORIAL and self.tutorial.completed:
+                    if event.key in (pygame.K_UP, pygame.K_w):
+                        self.tutorial.completion_menu_index = (self.tutorial.completion_menu_index - 1) % len(
+                            TUTORIAL_COMPLETE_OPTIONS
+                        )
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        self.tutorial.completion_menu_index = (self.tutorial.completion_menu_index + 1) % len(
+                            TUTORIAL_COMPLETE_OPTIONS
+                        )
+                    elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
+                        if self.tutorial.completion_menu_index == 0:
+                            self.start_new_game()
+                        else:
+                            self._return_to_main_menu()
+                    elif event.key == pygame.K_ESCAPE:
+                        self._return_to_main_menu()
+
+                elif self.state in (GameState.PLAYING, GameState.TUTORIAL):
+                    if self.state == GameState.TUTORIAL and event.key == pygame.K_TAB:
+                        self.tutorial.skip_step(self)
+                    elif self.state == GameState.TUTORIAL and event.key == pygame.K_r:
+                        self.tutorial.retry_step(self)
+                    elif event.key in (pygame.K_1, pygame.K_KP1):
                         if self.player.select_channel("r"):
                             self.sound.play("color_switch")
                     elif event.key in (pygame.K_2, pygame.K_KP2):
@@ -926,6 +1009,8 @@ class Game:
                     elif event.key in (pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT) and not self.victory_pending:
                         if self.player.try_dash(pygame.key.get_pressed()):
                             self.sound.play("dash")
+                            if self.state == GameState.TUTORIAL:
+                                self.tutorial.on_player_dash(self)
                             self.shockwaves.append(
                                 Shockwave(self.player.x, self.player.y, 6, 38, self.player.selected_color, lifetime=0.22, width=2)
                             )
@@ -963,7 +1048,10 @@ class Game:
                     elif event.key in (pygame.K_SPACE, pygame.K_RETURN):
                         self._activate_pause_menu_option(self.pause_index)
                     elif event.key == pygame.K_r:
-                        self.start_new_game()
+                        if self.pause_return_state == GameState.TUTORIAL:
+                            self.start_tutorial()
+                        else:
+                            self.start_new_game()
 
                 elif self.state in (GameState.VICTORY, GameState.DEFEAT):
                     if event.key == pygame.K_r:
@@ -971,7 +1059,10 @@ class Game:
                     elif event.key == pygame.K_ESCAPE:
                         self._return_to_main_menu()
 
-            elif event.type == pygame.MOUSEWHEEL and self.state == GameState.PLAYING:
+            elif event.type == pygame.MOUSEWHEEL and (
+                self.state == GameState.PLAYING
+                or (self.state == GameState.TUTORIAL and not self.tutorial.completed)
+            ):
                 if event.y > 0:
                     if self.player.cycle_channel(-1):
                         self.sound.play("color_switch")
@@ -979,11 +1070,28 @@ class Game:
                     if self.player.cycle_channel(1):
                         self.sound.play("color_switch")
 
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if IS_WEB and not self._web_audio_unlocked:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
+                if IS_WEB:
                     self._web_audio_unlocked = True
                     self.sound.ensure_music_playing()
-                if self.ui.get_sfx_badge_rect().collidepoint(event.pos):
+                in_active_combat = (
+                    self.state == GameState.PLAYING
+                    or (self.state == GameState.TUTORIAL and not self.tutorial.completed)
+                )
+                if in_active_combat and not self.victory_pending:
+                    if self.player.cycle_channel(1):
+                        self.sound.play("color_switch")
+
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if IS_WEB:
+                    self._web_audio_unlocked = True
+                    self.sound.ensure_music_playing()
+                in_active_combat = (
+                    self.state == GameState.PLAYING
+                    or (self.state == GameState.TUTORIAL and not self.tutorial.completed)
+                )
+                # Evitar silenciar todo el juego por error al disparar hacia la esquina inferior derecha
+                if (not in_active_combat) and self.ui.get_sfx_badge_rect().collidepoint(event.pos):
                     self.sound.toggle_mute()
                     continue
 
@@ -1002,8 +1110,28 @@ class Game:
                     if self.ui.get_back_button_rect().collidepoint(event.pos):
                         self.state = GameState.START
 
-                elif self.state == GameState.PLAYING and not self.victory_pending:
-                    if self.ui.get_hud_pause_button_rect().collidepoint(event.pos):
+                elif self.state == GameState.TUTORIAL and self.tutorial.completed:
+                    for idx, rect in enumerate(self.ui.get_tutorial_complete_rects()):
+                        if rect.collidepoint(event.pos):
+                            if idx == 0:
+                                self.start_new_game()
+                            else:
+                                self._return_to_main_menu()
+                            break
+
+                elif self.state in (GameState.PLAYING, GameState.TUTORIAL) and not self.victory_pending:
+                    if self.state == GameState.TUTORIAL:
+                        nav = self.ui.get_tutorial_nav_rects()
+                        if nav["skip"].collidepoint(event.pos):
+                            self.tutorial.skip_step(self)
+                            continue
+                        if nav["retry"].collidepoint(event.pos):
+                            self.tutorial.retry_step(self)
+                            continue
+                        if nav["pause"].collidepoint(event.pos):
+                            self._pause_game()
+                            continue
+                    if self.state == GameState.PLAYING and self.ui.get_hud_pause_button_rect().collidepoint(event.pos):
                         self._pause_game()
                     else:
                         wx, wy = self.camera.screen_to_world(*event.pos)
@@ -1047,8 +1175,16 @@ class Game:
 
     def update(self, dt: float) -> None:
         self.elapsed_time += dt
+        self.sound.update(dt)
 
-        if self.state != GameState.PLAYING:
+        if self.state not in (GameState.PLAYING, GameState.TUTORIAL):
+            return
+
+        is_tutorial = self.state == GameState.TUTORIAL
+        if is_tutorial and self.tutorial.completed:
+            self.sim_time += dt
+            self._update_effects(dt)
+            self.forest.update(dt, self.sim_time, self.player.x, self.player.y, self.player.radius)
             return
 
         if self.hitstop_timer > 0.0:
@@ -1072,17 +1208,18 @@ class Game:
         if self._intangible_hint_cd > 0.0:
             self._intangible_hint_cd = max(0.0, self._intangible_hint_cd - dt)
 
-        if self.victory_pending:
+        if self.victory_pending and not is_tutorial:
             self._update_boss_death_sequence(dt)
             return
 
-        self.time_remaining = max(0.0, self.time_remaining - dt)
-        if self.time_remaining <= 0.0:
-            self.defeat_reason = "Se acabó el tiempo. Las sombras dominaron el bosque."
-            self.state = GameState.DEFEAT
-            self.sound.stop_music(fade_ms=400)
-            self.sound.play("defeat")
-            return
+        if not is_tutorial:
+            self.time_remaining = max(0.0, self.time_remaining - dt)
+            if self.time_remaining <= 0.0:
+                self.defeat_reason = "Se acabó el tiempo. Las sombras dominaron el bosque."
+                self.state = GameState.DEFEAT
+                self.sound.stop_music(fade_ms=400)
+                self.sound.play("defeat")
+                return
 
         # Decaimiento del Combo y transición atmosférica tras el punto de giro en Ronda 1
         if self.round_num == 1:
@@ -1189,8 +1326,8 @@ class Game:
         # Seguimiento suave de cámara con lerp y screen shake
         self.camera.update(dt, self.player.x, self.player.y)
 
-        # Ronda 1: spawn infinito hasta alcanzar ROUND1_TARGET_SCORE
-        if self.round_num == 1:
+        # Ronda 1: spawn infinito hasta alcanzar ROUND1_TARGET_SCORE (desactivado en tutorial)
+        if not is_tutorial and self.round_num == 1:
             active_regular = sum(
                 1 for e in self.enemies if e.alive and not e.purifying and e.behavior != "carrier"
             )
@@ -1361,6 +1498,12 @@ class Game:
         self.enemies = [e for e in self.enemies if e.alive]
         self.rainbow_orbs = [o for o in self.rainbow_orbs if o.alive]
 
+        if is_tutorial:
+            self.tutorial.update(self, dt)
+            if self.player.hp < 1:
+                self.player.hp = 1
+            return
+
         if self.player.hp <= 0:
             self.defeat_reason = "Te quedaste sin vidas."
             self.state = GameState.DEFEAT
@@ -1505,6 +1648,8 @@ class Game:
 
     def _on_jumper_armor_break(self, jumper: JumperEnemy) -> None:
         self.sound.play("armor_crack")
+        if self.state == GameState.TUTORIAL:
+            self.tutorial.on_jumper_armor_break(self)
         self._trigger_shake(0.16, 4.8)
         self.shockwaves.append(
             Shockwave(jumper.x, jumper.y, 10, 74, COLOR_PURE_WHITE, lifetime=0.32, width=4, fill_alpha=120)
@@ -1556,7 +1701,7 @@ class Game:
         elif enemy.behavior == "carrier" and self.round_num == 1:
             orb_type = random.choice(POWERUP_TYPES)
             self.rainbow_orbs.append(RainbowOrb(enemy.x, enemy.y, orb_type=orb_type))
-        elif enemy.behavior == "viral" and self.round_num == 1 and not killed_by_rainbow:
+        elif enemy.behavior == "viral" and self.round_num == 1 and (not killed_by_rainbow or self.state == GameState.TUTORIAL):
             self._spawn_viral_split(enemy)
 
         self._award_enemy_score(
@@ -1564,6 +1709,8 @@ class Game:
             bonus_chain=enemy.purified_by_chain and not killed_by_rainbow,
             bonus_rainbow=killed_by_rainbow,
         )
+        if self.state == GameState.TUTORIAL:
+            self.tutorial.on_enemy_purified(self, enemy, killed_by_rainbow=killed_by_rainbow)
 
         if killed_by_rainbow:
             burst_colors = [
@@ -1949,9 +2096,12 @@ class Game:
                 count=16,
                 speed_range=(80.0, 220.0),
             )
-            self.floating_texts.append(
-                FloatingText(self.player.x, self.player.y - 26, "-1 VIDA", COLOR_DANGER, lifetime=0.85)
-            )
+            if self.state == GameState.TUTORIAL:
+                self.tutorial.on_player_damaged(self)
+            else:
+                self.floating_texts.append(
+                    FloatingText(self.player.x, self.player.y - 26, "-1 VIDA", COLOR_DANGER, lifetime=0.85)
+                )
 
     def _handle_collisions(self) -> None:
         # 1. Espejos prismáticos contra balas enemigas (1 rebote) y balas del jugador (mutación RGB)
@@ -2114,6 +2264,8 @@ class Game:
                     self.floating_texts.append(
                         FloatingText(self.player.x, self.player.y - 34, "¡ARCOÍRIS + ESCUDO!", (255, 244, 145), lifetime=1.15)
                     )
+                if self.state == GameState.TUTORIAL:
+                    self.tutorial.on_orb_picked_up(self, orb.orb_type)
 
         # 5. Balas del jugador contra enemigos y Jefe Final
         for bullet in self.bullets:
@@ -2271,7 +2423,13 @@ class Game:
                                 lifetime_range=(0.18, 0.36),
                             )
                             if result in ("damaged", "entered_illusion"):
-                                self._on_boss_rgb_hit(self.boss, entered_illusion=(result == "entered_illusion"))
+                                if self.state == GameState.TUTORIAL:
+                                    self.sound.play("boss_crit")
+                                    self._trigger_shake(0.24, 6.5)
+                                    self.arena_flash_timer = max(self.arena_flash_timer, ARENA_WHITE_FLASH_DURATION)
+                                    self.tutorial.on_boss_block_broken(self)
+                                else:
+                                    self._on_boss_rgb_hit(self.boss, entered_illusion=(result == "entered_illusion"))
 
         # 6. Contacto cuerpo a cuerpo jugador <-> enemigos (optimizado con dist^2)
         px, py, pr = self.player.x, self.player.y, self.player.radius
@@ -2565,8 +2723,17 @@ class Game:
         self.lighting.apply(self.world_surface, night_tint=night_tint)
 
     def render(self) -> None:
-        pygame.mouse.set_visible(self.state != GameState.PLAYING)
+        in_active_gameplay = (
+            self.state == GameState.PLAYING
+            or (self.state == GameState.TUTORIAL and not self.tutorial.completed)
+        )
         mouse_pos = pygame.mouse.get_pos()
+        over_tut_nav = (
+            self.state == GameState.TUTORIAL
+            and not self.tutorial.completed
+            and any(r.collidepoint(mouse_pos) for r in self.ui.get_tutorial_nav_rects().values())
+        )
+        pygame.mouse.set_visible((not in_active_gameplay) or over_tut_nav)
         sfx_hovered = self.ui.get_sfx_badge_rect().collidepoint(mouse_pos)
 
         if self.state == GameState.START:
@@ -2608,12 +2775,20 @@ class Game:
             pygame.display.flip()
             return
 
-        cam_offset = self.camera.render_offset if self.state == GameState.PLAYING else (self.camera.x, self.camera.y)
+        cam_offset = (
+            self.camera.render_offset
+            if self.state in (GameState.PLAYING, GameState.TUTORIAL)
+            else (self.camera.x, self.camera.y)
+        )
 
         # Capa 1: Recorte visible del suelo orgánico pre-renderizado
         self.forest.draw_floor(self.world_surface, cam_offset)
 
-        # Capa 2: Charcos, zonas de peligro del Saltador y Púas del Jefe, sombras en el suelo
+        # Capa 2: Charcos, zonas de peligro del Saltador y Púas del Jefe, zona objetivo del tutorial, sombras
+        if self.state == GameState.TUTORIAL or (
+            self.state == GameState.PAUSED and self.pause_return_state == GameState.TUTORIAL
+        ):
+            self.tutorial.draw_world_overlay(self.world_surface, self.sim_time, cam_offset)
         for puddle in self.puddles:
             puddle.draw(self.world_surface, self.sim_time, cam_offset)
         for enemy in self.enemies:
@@ -2679,7 +2854,10 @@ class Game:
 
         self.screen.blit(self.world_surface, (0, 0))
 
-        if self.state in (GameState.PLAYING, GameState.PAUSED):
+        in_tut_view = self.state == GameState.TUTORIAL or (
+            self.state == GameState.PAUSED and self.pause_return_state == GameState.TUTORIAL
+        )
+        if self.state in (GameState.PLAYING, GameState.PAUSED) and not in_tut_view:
             self.ui.draw_boss_offscreen_arrows(self.screen, self.boss, self.camera, self.sim_time)
             self.ui.draw_orb_offscreen_indicators(self.screen, self.rainbow_orbs, self.camera, self.sim_time)
             self.ui.draw_minimap(
@@ -2693,31 +2871,62 @@ class Game:
                 rainbow_orbs=self.rainbow_orbs,
             )
 
-        pause_hovered = (
-            self.state == GameState.PLAYING
-            and self.ui.get_hud_pause_button_rect().collidepoint(mouse_pos)
-        )
-        self.ui.draw_hud(
-            self.screen,
-            self.player,
-            self.time_remaining,
-            self.round_num,
-            self.phase_name,
-            self.score,
-            ROUND1_TARGET_SCORE,
-            self.boss,
-            self.sim_time,
-            pause_hovered=pause_hovered,
-            sfx_enabled=self.sound.enabled,
-            sfx_muted=self.sound.muted,
-            sfx_hovered=sfx_hovered,
-            combo_kills=self.combo_kills,
-            combo_mult=self.get_combo_multiplier(),
-            combo_timer=self.combo_timer,
-            combo_max_time=COMBO_DECAY_TIME,
-        )
+        if in_tut_view:
+            self.ui.draw_tutorial_hud(
+                self.screen,
+                self.player,
+                step_number=self.tutorial.step_number,
+                total_steps=TOTAL_TUTORIAL_STEPS,
+                step_title=self.tutorial.step_title,
+                step_desc=self.tutorial.step_description,
+                checklist=self.tutorial.get_checklist_items(),
+                show_rgb_guide=self.tutorial.show_rgb_guide,
+                show_complementary_guide=self.tutorial.show_complementary_guide,
+                show_powerup_legend=self.tutorial.show_powerup_legend,
+                step_done_timer=self.tutorial.step_done_timer,
+                combo_mult=self.get_combo_multiplier(),
+                combo_kills=self.combo_kills,
+                elapsed_time=self.sim_time,
+                mouse_pos=mouse_pos,
+                sfx_enabled=self.sound.enabled,
+                sfx_muted=self.sound.muted,
+                sfx_hovered=sfx_hovered,
+            )
+            if self.state == GameState.TUTORIAL and self.tutorial.completed:
+                self.ui.draw_tutorial_complete_screen(
+                    self.screen,
+                    self.tutorial.completion_menu_index,
+                    self.elapsed_time,
+                    sfx_enabled=self.sound.enabled,
+                    sfx_muted=self.sound.muted,
+                    sfx_hovered=sfx_hovered,
+                )
+        else:
+            pause_hovered = (
+                self.state == GameState.PLAYING
+                and self.ui.get_hud_pause_button_rect().collidepoint(mouse_pos)
+            )
+            self.ui.draw_hud(
+                self.screen,
+                self.player,
+                self.time_remaining,
+                self.round_num,
+                self.phase_name,
+                self.score,
+                ROUND1_TARGET_SCORE,
+                self.boss,
+                self.sim_time,
+                pause_hovered=pause_hovered,
+                sfx_enabled=self.sound.enabled,
+                sfx_muted=self.sound.muted,
+                sfx_hovered=sfx_hovered,
+                combo_kills=self.combo_kills,
+                combo_mult=self.get_combo_multiplier(),
+                combo_timer=self.combo_timer,
+                combo_max_time=COMBO_DECAY_TIME,
+            )
 
-        if self.banner_timer > 0.0 and self.state in (GameState.PLAYING, GameState.PAUSED):
+        if self.banner_timer > 0.0 and self.state in (GameState.PLAYING, GameState.PAUSED) and not in_tut_view:
             self.ui.draw_phase_banner(
                 self.screen,
                 self.banner_title,
@@ -2733,7 +2942,7 @@ class Game:
                 DAMAGE_VIGNETTE_DURATION,
             )
 
-        if self.state == GameState.PLAYING:
+        if (self.state == GameState.PLAYING or (self.state == GameState.TUTORIAL and not self.tutorial.completed)) and not over_tut_nav:
             cross_col = self.player.rainbow_color(self.sim_time) if self.player.is_rainbow else self.player.selected_color
             self.ui.draw_crosshair(
                 self.screen,

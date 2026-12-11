@@ -1,9 +1,9 @@
-"""Preprocesamiento único de las 4 hojas de sprites pixel art (.webp -> .png limpias).
+"""Preprocesamiento único de las hojas de sprites pixel art (.webp -> .png limpias).
 
 Convierte y limpia las hojas de alta resolución del Jugador, Tigre de Sombras,
-Hell Knight y Eco Viral + Mini-Ecos mediante flood-fill (BFS) desde bordes/esquinas,
-recorte exacto por fila/columna, alineación sin temblor (jitter) y reescalado
-nítido con Image.NEAREST.
+Estruendo, Eco Viral + Mini-Ecos y Fantasmas mediante flood-fill (BFS) desde
+bordes/esquinas, recorte exacto por fila/columna, alineación sin temblor (jitter)
+y reescalado nítido con Image.NEAREST.
 
 Exporta archivos PNG transparentes + metadata.json en `assets/sprites/custom_clean/`
 para que `game/sprite_loader.py` los cargue en milisegundos al iniciar el juego.
@@ -164,7 +164,7 @@ def _tight_crop(cell: np.ndarray, alpha_thresh: int = 24) -> np.ndarray:
 
 
 def _strip_detached_bottom_shadow(cell: np.ndarray, min_gap: int = 16) -> np.ndarray:
-    """Elimina sombras elípticas desprendidas bajo los pies (ej. Hell Knight salto frame 1,3)."""
+    """Elimina sombras elípticas desprendidas bajo los pies/túnica en frames aéreos."""
     out = cell.copy()
     row_has = np.where((out[:, :, 3] > 24).any(axis=1))[0]
     segs = _contiguous_segments(row_has, max_gap=min_gap)
@@ -289,27 +289,30 @@ def process_player(src_path: Path, out_dir: Path) -> dict[str, object]:
     }
 
 
-def process_hell_knight(src_path: Path, out_dir: Path) -> dict[str, object]:
-    """Procesa hell_knight.webp (4x4, alineado por pies y sin sombra suelta en frame 1,3)."""
+def process_estruendo(src_path: Path, out_dir: Path) -> dict[str, object]:
+    """Procesa estruendo.webp (4x4, alineado por base y sin sombras elípticas desprendidas en frames aéreos)."""
     rgba = _clean_outer_sheet(np.array(Image.open(src_path).convert("RGBA")))
     h, w = rgba.shape[:2]
     ch, cw = h // 4, w // 4
+
+    # Frames aéreos que incluyen una sombra elíptica separada debajo del cuerpo
+    detached_shadow_cells = {(1, 1), (1, 2), (1, 3), (2, 0)}
 
     rows_crops: list[list[np.ndarray]] = []
     for r in range(4):
         row_list: list[np.ndarray] = []
         for c in range(4):
             cell = rgba[r * ch : (r + 1) * ch, c * cw : (c + 1) * cw].copy()
-            if r == 1 and c == 3:
-                cell = _strip_detached_bottom_shadow(cell, min_gap=16)
-            row_list.append(_tight_crop(cell, alpha_thresh=24))
+            if (r, c) in detached_shadow_cells:
+                cell = _strip_detached_bottom_shadow(cell, min_gap=10)
+            row_list.append(_tight_crop(cell, alpha_thresh=20))
         rows_crops.append(row_list)
 
-    # Escala unificada: altura canónica caminando (fila 0) -> ~92 px (rango recomendado 88-100 px)
-    walk_heights = [c.shape[0] for c in rows_crops[0]]
+    # Escala unificada: altura canónica en avance (fila 0, frames 0-1) -> ~96 px
+    walk_heights = [c.shape[0] for c in rows_crops[0][:2]]
     canon_h = float(np.median(walk_heights))
-    target_body_h = 92.0
-    scale = target_body_h / canon_h
+    target_body_h = 96.0
+    scale = target_body_h / max(1.0, canon_h)
 
     max_w = max(c.shape[1] for r in rows_crops for c in r)
     max_h = max(c.shape[0] for r in rows_crops for c in r)
@@ -326,7 +329,7 @@ def process_hell_knight(src_path: Path, out_dir: Path) -> dict[str, object]:
         row_align_bottom=[True, False, True, True],
         bottom_pad=2,
     )
-    out_path = out_dir / "hell_knight.png"
+    out_path = out_dir / "estruendo.png"
     sheet.save(out_path, optimize=True)
     return {
         "source": str(src_path.relative_to(PROJECT_ROOT)).replace("\\", "/"),
@@ -573,40 +576,73 @@ def process_shadow_shooter(src_path: Path, out_dir: Path) -> dict[str, object]:
     )
 
 
+def _find_optional_source(stem: str) -> Path | None:
+    try:
+        return find_source_sheet(stem)
+    except FileNotFoundError:
+        return None
+
+
 def main() -> None:
     t0 = time.perf_counter()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    player_src = find_source_sheet("player")
-    boss_src = find_source_sheet("boss_tiger")
-    knight_src = find_source_sheet("hell_knight")
-    eco_src = find_source_sheet("eco_viral")
-    ghost_src = find_source_sheet("shadow_ghost")
-    shooter_src = find_source_sheet("shadow_shooter")
+    meta_path = OUTPUT_DIR / "metadata.json"
+    existing_sheets: dict[str, object] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("sheets"), dict):
+                existing_sheets = dict(loaded["sheets"])
+        except (OSError, ValueError):
+            existing_sheets = {}
 
     metadata: dict[str, object] = {
         "generated_by": "tools/prepare_custom_sprites.py",
         "sheets": {},
     }
     sheets: dict[str, object] = {}
-    sheets["player"] = process_player(player_src, OUTPUT_DIR)
-    sheets["boss_tiger"] = process_boss_tiger(boss_src, OUTPUT_DIR)
-    sheets["hell_knight"] = process_hell_knight(knight_src, OUTPUT_DIR)
-    viral_meta, mini_meta = process_eco_viral_and_minis(eco_src, OUTPUT_DIR)
-    sheets["eco_viral"] = viral_meta
-    sheets["mini_eco"] = mini_meta
-    sheets["shadow_ghost"] = process_shadow_ghost(ghost_src, OUTPUT_DIR)
-    sheets["shadow_shooter"] = process_shadow_shooter(shooter_src, OUTPUT_DIR)
-    metadata["sheets"] = sheets
 
-    meta_path = OUTPUT_DIR / "metadata.json"
+    single_processors = (
+        ("player", process_player),
+        ("boss_tiger", process_boss_tiger),
+        ("estruendo", process_estruendo),
+        ("shadow_ghost", process_shadow_ghost),
+        ("shadow_shooter", process_shadow_shooter),
+    )
+
+    processed_keys: list[str] = []
+    for key, proc_fn in single_processors:
+        src = _find_optional_source(key)
+        if src is not None:
+            sheets[key] = proc_fn(src, OUTPUT_DIR)
+            processed_keys.append(key)
+        elif key in existing_sheets and (OUTPUT_DIR / f"{key}.png").is_file():
+            sheets[key] = existing_sheets[key]
+
+    eco_src = _find_optional_source("eco_viral")
+    if eco_src is not None:
+        viral_meta, mini_meta = process_eco_viral_and_minis(eco_src, OUTPUT_DIR)
+        sheets["eco_viral"] = viral_meta
+        sheets["mini_eco"] = mini_meta
+        processed_keys.extend(["eco_viral", "mini_eco"])
+    else:
+        for k in ("eco_viral", "mini_eco"):
+            if k in existing_sheets and (OUTPUT_DIR / f"{k}.png").is_file():
+                sheets[k] = existing_sheets[k]
+
+    # Orden estable en metadata.json
+    ordered_keys = ["player", "boss_tiger", "estruendo", "eco_viral", "mini_eco", "shadow_ghost", "shadow_shooter"]
+    metadata["sheets"] = {k: sheets[k] for k in ordered_keys if k in sheets}
+
     meta_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
 
     elapsed = time.perf_counter() - t0
-    print(f"Preprocesamiento completado en {elapsed:.2f}s -> {OUTPUT_DIR}")
-    for key, info in sheets.items():
+    print(f"Preprocesamiento completado en {elapsed:.2f}s -> {OUTPUT_DIR} (procesados: {processed_keys})")
+    for key, info in metadata["sheets"].items():
+        tag = "NUEVO" if key in processed_keys else "CONSERVADO"
         print(
-            f"  [{key}] {info['source']} -> {info['output']} | "
+            f"  [{key}] ({tag}) {info['source']} -> {info['output']} | "
             f"{info['frames']} frames ({info['rows']}x{info['cols']}), "
             f"celda {info['cell_w']}x{info['cell_h']} px"
         )

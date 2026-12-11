@@ -19,8 +19,8 @@ from game.settings import IS_WEB
 SAMPLE_RATE = 44100
 SAMPLE_BITS = -16
 AUDIO_CHANNELS = 1
-AUDIO_BUFFER = 1024 if IS_WEB else 512
-NUM_MIXER_CHANNELS = 16
+AUDIO_BUFFER = 2048 if IS_WEB else 1024
+NUM_MIXER_CHANNELS = 24
 
 DEFAULT_MASTER_VOLUME = 1.0
 MUSIC_VOLUME = 0.25
@@ -595,7 +595,13 @@ class SoundManager:
         self._using_procedural_music: bool = False
         self._base_volumes: dict[str, float] = {}
         self._last_played: dict[str, float] = {}
+        self._watchdog_timer: float = 0.0
+        self._reinit_cooldown: float = 0.0
 
+        self._init_mixer()
+
+    def _init_mixer(self) -> bool:
+        """Inicializa (o recupera) el mezclador SDL2 y pregenera el catálogo de SFX."""
         try:
             if not hasattr(pygame, "mixer"):
                 raise RuntimeError("pygame.mixer unavailable")
@@ -604,15 +610,18 @@ class SoundManager:
             pygame.mixer.set_num_channels(NUM_MIXER_CHANNELS)
             pygame.mixer.set_reserved(1)
             self._music_channel = pygame.mixer.Channel(0)
-            self._pregenerate_catalog()
+            if not self.sounds:
+                self._pregenerate_catalog()
             self._pregenerate_music()
             self.enabled = True
             self._apply_music_volume()
+            return True
         except Exception:
             self.enabled = False
             self.sounds.clear()
             self._procedural_music.clear()
             self._music_channel = None
+            return False
 
     def _register(self, name: str, pcm: array.array, base_volume: float) -> None:
         """Convierte el buffer PCM de 16 bits en pygame.mixer.Sound y guarda su volumen base."""
@@ -1096,22 +1105,59 @@ class SoundManager:
         self.music_volume = max(0.0, min(1.0, volume))
         self._apply_music_volume()
 
+    def update(self, dt: float) -> None:
+        """Vigilante ligero de salud de audio: recupera mixer o música si se cortan inesperadamente."""
+        if self._reinit_cooldown > 0.0:
+            self._reinit_cooldown = max(0.0, self._reinit_cooldown - dt)
+        self._watchdog_timer += dt
+        if self._watchdog_timer < 0.85:
+            return
+        self._watchdog_timer = 0.0
+
+        if not hasattr(pygame, "mixer"):
+            return
+
+        # 1) Recuperar si el dispositivo de audio / mixer se cerró inesperadamente
+        try:
+            mixer_ok = pygame.mixer.get_init() is not None
+        except Exception:
+            mixer_ok = False
+
+        if not mixer_ok or not self.enabled:
+            if self._reinit_cooldown <= 0.0:
+                self._reinit_cooldown = 2.0
+                self.sounds.clear()
+                if self._init_mixer() and self._desired_music and not self.music_paused:
+                    self.current_music = None
+                    self.play_music(self._desired_music, fade_ms=0)
+            return
+
+        # 2) Recuperar la música en bucle si se detuvo inesperadamente (p.ej. cambio de pestaña o fallo de loop)
+        if self._desired_music and not self.muted and not self.music_paused:
+            self.ensure_music_playing()
+
     def ensure_music_playing(self) -> None:
-        """Reintenta arrancar la música deseada tras la primera interacción en navegadores web."""
+        """Reintenta arrancar o reanudar la música deseada si se detuvo o bloqueó en el navegador."""
         if not self.enabled or self.muted or self.music_paused or not self._desired_music:
             return
         try:
-            busy = pygame.mixer.music.get_busy()
+            ext_busy = pygame.mixer.music.get_busy()
         except Exception:
-            busy = False
-        if not busy:
-            self.play_music(self._desired_music, fade_ms=300)
+            ext_busy = False
+        proc_busy = bool(self._music_channel is not None and self._music_channel.get_busy())
+        if not ext_busy and not proc_busy:
+            self.current_music = None
+            self.play_music(self._desired_music, fade_ms=0 if IS_WEB else 250)
 
     def play_music(self, track_name: str, fade_ms: int = 800) -> bool:
         """Reproduce en bucle una pista externa con prioridad, o la pista procedural arcade si no existe."""
         self._desired_music = track_name
         if not self.enabled:
-            return False
+            if not self._init_mixer():
+                return False
+
+        # En WebAssembly/Emscripten los fade_ms de SDL_mixer pueden atascar el stream WebAudio
+        eff_fade = 0 if IS_WEB else max(0, int(fade_ms))
 
         try:
             ext_busy = pygame.mixer.music.get_busy()
@@ -1119,24 +1165,33 @@ class SoundManager:
             ext_busy = False
         proc_busy = bool(self._music_channel is not None and self._music_channel.get_busy())
 
-        if self.current_music == track_name and (ext_busy or proc_busy or self.music_paused):
+        if self.current_music == track_name and (ext_busy or proc_busy):
             if self.music_paused:
                 self.set_music_pause(False)
             self._apply_music_volume()
             return True
 
-        # 1. Prioridad a archivos externos en assets/music/ (ej. ronda1_action.ogg/.mp3, jefe.wav, bosque.wav)
+        # 1. Prioridad a archivos externos en assets/music/ (ronda1_action.ogg, jefe.ogg, bosque.ogg)
         path = self._resolve_music_path(track_name)
         if path is not None:
             if self._music_channel is not None:
                 try:
-                    self._music_channel.fadeout(min(300, max(0, int(fade_ms))))
+                    self._music_channel.stop()
                 except Exception:
                     pass
             try:
+                # Detener explícitamente antes de load() evita el bloqueo fadeout->load en SDL2_mixer
+                pygame.mixer.music.stop()
+                try:
+                    pygame.mixer.music.unload()
+                except Exception:
+                    pass
                 pygame.mixer.music.load(str(path))
                 self._apply_music_volume()
-                pygame.mixer.music.play(loops=-1, fade_ms=max(0, int(fade_ms)))
+                if eff_fade > 0:
+                    pygame.mixer.music.play(loops=-1, fade_ms=eff_fade)
+                else:
+                    pygame.mixer.music.play(loops=-1)
                 self._apply_music_volume()
                 self.current_music = track_name
                 self._using_procedural_music = False
@@ -1155,8 +1210,8 @@ class SoundManager:
         if proc_sound is not None and self._music_channel is not None:
             try:
                 if ext_busy:
-                    pygame.mixer.music.fadeout(min(300, max(0, int(fade_ms))))
-                self._music_channel.play(proc_sound, loops=-1, fade_ms=max(0, int(fade_ms)))
+                    pygame.mixer.music.stop()
+                self._music_channel.play(proc_sound, loops=-1, fade_ms=eff_fade)
                 self.current_music = track_name
                 self._using_procedural_music = True
                 self.music_paused = False
@@ -1171,24 +1226,25 @@ class SoundManager:
         return False
 
     def stop_music(self, fade_ms: int = 500) -> None:
-        """Detiene la música de fondo (externa o procedural) con desvanecimiento suave."""
+        """Detiene la música de fondo (externa o procedural) de forma segura."""
         self.current_music = None
         self._desired_music = None
         self._using_procedural_music = False
         self.music_paused = False
         if not self.enabled:
             return
+        eff_fade = 0 if IS_WEB else max(0, int(fade_ms))
         try:
-            if fade_ms > 0 and pygame.mixer.music.get_busy():
-                pygame.mixer.music.fadeout(int(fade_ms))
+            if eff_fade > 0 and pygame.mixer.music.get_busy():
+                pygame.mixer.music.fadeout(eff_fade)
             else:
                 pygame.mixer.music.stop()
         except Exception:
             pass
         if self._music_channel is not None:
             try:
-                if fade_ms > 0 and self._music_channel.get_busy():
-                    self._music_channel.fadeout(int(fade_ms))
+                if eff_fade > 0 and self._music_channel.get_busy():
+                    self._music_channel.fadeout(eff_fade)
                 else:
                     self._music_channel.stop()
             except Exception:
@@ -1215,6 +1271,7 @@ class SoundManager:
                         pygame.mixer.music.unpause()
                 self.music_paused = False
                 self._apply_music_volume()
+                self.ensure_music_playing()
         except Exception:
             pass
 
@@ -1240,6 +1297,8 @@ class SoundManager:
                     except Exception:
                         pass
             self._apply_music_volume()
+            if not self.muted:
+                self.ensure_music_playing()
         return self.muted
 
     def play(self, name: str, volume_scale: float = 1.0) -> bool:
@@ -1259,7 +1318,7 @@ class SoundManager:
 
         try:
             channel = sound.play()
-            if channel is not None and volume_scale != 1.0:
+            if channel is not None:
                 channel.set_volume(max(0.0, min(1.0, volume_scale)))
             return channel is not None
         except Exception:
