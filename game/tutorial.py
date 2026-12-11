@@ -38,6 +38,13 @@ if TYPE_CHECKING:
 
 TOTAL_TUTORIAL_STEPS = 8
 STEP_COMPLETE_DELAY = 1.05
+STEP7_POWERUP_SEQUENCE: tuple[str, ...] = ("rainbow", "overcharge", "white_pulse")
+STEP7_POWERUP_NAMES: dict[str, str] = {
+    "rainbow": "Arcoíris",
+    "overcharge": "Sobrecarga",
+    "white_pulse": "Pulso Blanco",
+}
+STEP7_ROUND_TRANSITION_DELAY = 0.65
 
 TUTORIAL_STEP_TITLES: tuple[str, ...] = (
     "Movimiento y Dash",
@@ -45,7 +52,7 @@ TUTORIAL_STEP_TITLES: tuple[str, ...] = (
     "Anti-Spam y Combos",
     "Voz y Espejos",
     "Eco Viral y Mini-Ecos",
-    "Estruendo (Tanque de 2 Ciclos)",
+    "Estruendo",
     "Portador de Orbe y Power-ups",
     "Jefe Final: El Tigre de Sombras",
 )
@@ -72,12 +79,12 @@ TUTORIAL_STEP_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
         "Mira su color y remátalos con 1 solo disparo del color complementario faltante.",
     ),
     (
-        "El Estruendo salta con impacto y lanza ondas sónicas desde lejos: ¡crúzalas con Dash!",
+        "El Estruendo salta con impacto y lanza ondas sónicas desde lejos: crúzalas con Dash!",
         "Es un tanque pesado que requiere 2 ciclos RGB completos para ser purificado.",
     ),
     (
-        "El Portador dorado suelta 1 de 3 Power-ups al caer (Arcoíris, Sobrecarga o Pulso).",
-        "Recoge el Orbe en el suelo y aprovecha la ventaja para limpiar las sombras.",
+        "El Portador dorado suelta 1 de 3 Power-ups al caer: probarás los 3 en 3 rondas.",
+        "Derrota al Portador, recoge el Orbe y purifica las 3 sombras de cada ronda.",
     ),
     (
         "El Tigre de Sombras exige disparar en el ORDEN EXACTO de los 3 círculos superiores.",
@@ -115,6 +122,8 @@ class TutorialManager:
         self._support_kills: int = 0
         self._step3_respawn_cd: float = 0.0
         self._step7_orb_respawn_cd: float = 0.0
+        self._step7_stage: int = 0
+        self._step7_next_round_timer: float = 0.0
 
     @property
     def step_number(self) -> int:
@@ -132,15 +141,19 @@ class TutorialManager:
 
     @property
     def show_rgb_guide(self) -> bool:
-        return self.step_index in (1, 4)
-
-    @property
-    def show_complementary_guide(self) -> bool:
-        return self.step_index == 4
+        return self.step_index == 1
 
     @property
     def show_powerup_legend(self) -> bool:
         return self.step_index == 6
+
+    def get_forced_carrier_orb_type(self) -> str | None:
+        """En el Paso 7 garantiza mostrar los 3 Power-ups en orden, sin aleatoriedad."""
+        if self.completed or self.step_index != 6:
+            return None
+        if 0 <= self._step7_stage < len(STEP7_POWERUP_SEQUENCE):
+            return STEP7_POWERUP_SEQUENCE[self._step7_stage]
+        return None
 
     def get_checklist_items(self) -> list[tuple[str, bool]]:
         return [(str(item[0]), bool(item[1])) for item in self.checklist]
@@ -170,6 +183,13 @@ class TutorialManager:
             return
         self.step_done_timer = 0.0
         self._setup_step(game, self.step_index)
+
+    def prev_step(self, game: Game) -> None:
+        """Retrocede inmediatamente al paso anterior (si no está en el Paso 1)."""
+        if self.completed or self.step_index <= 0:
+            return
+        self.step_done_timer = 0.0
+        self._setup_step(game, self.step_index - 1)
 
     def skip_step(self, game: Game) -> None:
         """Avanza inmediatamente al siguiente paso (o finaliza si está en el Paso 8)."""
@@ -258,6 +278,8 @@ class TutorialManager:
         self._support_kills = 0
         self._step3_respawn_cd = 0.0
         self._step7_orb_respawn_cd = 0.0
+        self._step7_stage = 0
+        self._step7_next_round_timer = 0.0
 
         cx = WORLD_WIDTH * 0.5
         cy = WORLD_HEIGHT * 0.5
@@ -297,7 +319,7 @@ class TutorialManager:
             mirror = PrismPillar(cx + 20.0, cy - 95.0, radius=PRISM_PILLAR_RADIUS, rotation=0.0)
             self._clear_arena(game, keep_mirror=mirror)
             self._set_checklist([
-                "Esquiva sus proyectiles y purifica al Tirador («Voz»)",
+                "Esquiva sus proyectiles y purifica a la Voz",
             ])
             voice = Enemy(cx + 210.0, cy - 20.0, speed=ROUND1_VOICE_SPEED * 0.72, behavior="voice")
             voice.shoot_timer = 1.15
@@ -328,16 +350,12 @@ class TutorialManager:
             game.shockwaves.append(Shockwave(estruendo.x, estruendo.y, 8, 60, (195, 110, 255), lifetime=0.38, width=3))
 
         elif self.step_index == 6:
-            # Paso 7: Portador de Orbe y Power-ups
+            # Paso 7: Portador de Orbe y Power-ups (3 rondas secuenciales: Arcoíris, Sobrecarga y Pulso Blanco)
             self._clear_arena(game)
-            self._set_checklist([
-                "Derrota al Portador dorado",
-                "Recoge el Orbe de Power-up",
-                "Purifica las sombras de apoyo con tu ventaja",
-            ])
-            carrier = Enemy(cx + 185.0, cy - 15.0, speed=ROUND1_CARRIER_SPEED * 0.66, behavior="carrier")
-            game.enemies.append(carrier)
-            game.shockwaves.append(Shockwave(carrier.x, carrier.y, 8, 56, (255, 224, 86), lifetime=0.38, width=3))
+            self._step7_stage = 0
+            self._step7_next_round_timer = 0.0
+            self._refresh_step7_checklist()
+            self._spawn_step7_carrier(game, first_round=True)
 
         elif self.step_index == 7:
             # Paso 8: Jefe Final — El Tigre de Sombras (entrenamiento de 1 bloque)
@@ -404,13 +422,12 @@ class TutorialManager:
     def on_orb_picked_up(self, game: Game, orb_type: str) -> None:
         if self.completed or self.step_done_timer > 0.0:
             return
-        if self.step_index == 6:
+        if self.step_index == 6 and self._step7_stage < len(STEP7_POWERUP_SEQUENCE):
             self._orb_picked_up = True
-            self._mark(0)
-            self._mark(1)
-            # Si ya no quedaban sombras vivas (ej. murieron antes), completar también el 3er punto
-            if self._support_spawned and not any(e.alive and not e.purifying for e in game.enemies):
-                self._mark(2)
+            self._refresh_step7_checklist()
+            # Si ya no quedaban sombras vivas (ej. murieron antes de recoger el orbe), completar la ronda
+            if self._support_spawned and not any(e.alive for e in game.enemies):
+                self._complete_step7_round(game)
 
     def on_enemy_purified(self, game: Game, enemy: Enemy, killed_by_rainbow: bool = False) -> None:
         if self.completed or self.step_done_timer > 0.0:
@@ -442,21 +459,24 @@ class TutorialManager:
             self._mark(1)
 
         elif self.step_index == 6:
+            if self._step7_stage >= len(STEP7_POWERUP_SEQUENCE) or self._step7_next_round_timer > 0.0:
+                return
             if enemy.behavior == "carrier":
                 self._carrier_defeated = True
-                self._mark(0)
                 # Prolongar vida útil del orbe en entrenamiento para que no desaparezca rápido
                 for orb in game.rainbow_orbs:
                     orb.lifetime = max(orb.lifetime, 18.0)
                     orb.max_lifetime = max(orb.max_lifetime, 18.0)
-                # Generar 3 Fantasmas Comunes de apoyo alrededor del claro
+                # Generar 3 Fantasmas Comunes de apoyo alrededor de donde cayó el orbe
                 if not self._support_spawned:
                     self._support_spawned = True
-                    self._spawn_step7_support(game)
+                    self._spawn_step7_support(game, enemy.x, enemy.y)
+                self._refresh_step7_checklist()
             elif enemy.behavior in ("chase", "zigzag"):
-                self._support_kills += 1
-                if self._support_kills >= 3:
-                    self._mark(2)
+                self._support_kills = min(3, self._support_kills + 1)
+                self._refresh_step7_checklist()
+                if self._orb_picked_up and (self._support_kills >= 3 or not any(e.alive for e in game.enemies)):
+                    self._complete_step7_round(game)
 
     def on_boss_block_broken(self, game: Game) -> None:
         if self.completed or self.step_done_timer > 0.0:
@@ -484,13 +504,91 @@ class TutorialManager:
                     lifetime_range=(0.30, 0.72),
                 )
 
-    def _spawn_step7_support(self, game: Game) -> None:
+    def _refresh_step7_checklist(self) -> None:
+        items: list[list[object]] = []
+        for i, orb_type in enumerate(STEP7_POWERUP_SEQUENCE):
+            name = STEP7_POWERUP_NAMES[orb_type]
+            done = i < self._step7_stage
+            if done:
+                label = f"Ronda {i + 1} · {name}: completada (3/3 sombras)"
+            elif i == self._step7_stage:
+                if self._step7_next_round_timer > 0.0:
+                    label = f"Ronda {i + 1} · {name}: preparando Portador dorado..."
+                elif not self._carrier_defeated:
+                    label = f"Ronda {i + 1} · {name}: derrota al Portador dorado"
+                elif not self._orb_picked_up and self._support_kills >= 3:
+                    label = f"Ronda {i + 1} · {name}: ¡recoge el Orbe en el suelo!"
+                elif not self._orb_picked_up:
+                    label = f"Ronda {i + 1} · {name}: recoge el Orbe y purifica 3 sombras ({self._support_kills}/3)"
+                else:
+                    label = f"Ronda {i + 1} · {name}: purifica las sombras con tu ventaja ({self._support_kills}/3)"
+            else:
+                label = f"Ronda {i + 1} · {name}: Portador, Orbe y 3 sombras"
+            items.append([label, done])
+        self.checklist = items
+
+    def _complete_step7_round(self, game: Game) -> None:
+        if self._step7_stage >= len(STEP7_POWERUP_SEQUENCE) or self._step7_next_round_timer > 0.0:
+            return
+        finished_round = self._step7_stage + 1
+        self._step7_stage += 1
+        self._carrier_defeated = False
+        self._orb_picked_up = False
+        self._support_spawned = False
+        self._support_kills = 0
+        self._step7_orb_respawn_cd = 0.0
+        if self._step7_stage < len(STEP7_POWERUP_SEQUENCE):
+            self._step7_next_round_timer = STEP7_ROUND_TRANSITION_DELAY
+            game.sound.play("combo_up")
+            game.floating_texts.append(
+                FloatingText(
+                    game.player.x,
+                    game.player.y - 42,
+                    f"¡RONDA {finished_round}/3 COMPLETA!",
+                    COLOR_VICTORY,
+                    lifetime=0.95,
+                )
+            )
+        self._refresh_step7_checklist()
+
+    def _spawn_step7_carrier(self, game: Game, first_round: bool = False) -> None:
         cx = WORLD_WIDTH * 0.5
         cy = WORLD_HEIGHT * 0.5
-        offsets = ((-190.0, -105.0), (195.0, -95.0), (0.0, 155.0))
-        for ox, oy in offsets:
-            gx = max(ARENA_LEFT + 60.0, min(ARENA_RIGHT - 60.0, cx + ox))
-            gy = max(ARENA_TOP + 60.0, min(ARENA_BOTTOM - 60.0, cy + oy))
+        if first_round:
+            sx, sy = cx + 185.0, cy - 15.0
+        else:
+            dx = cx - game.player.x
+            dy = cy - game.player.y
+            dist_c = math.hypot(dx, dy)
+            if dist_c > 40.0:
+                ux, uy = dx / dist_c, dy / dist_c
+            else:
+                ang = random.uniform(0.0, math.tau)
+                ux, uy = math.cos(ang), math.sin(ang)
+            sx = max(ARENA_LEFT + 90.0, min(ARENA_RIGHT - 90.0, game.player.x + ux * 225.0))
+            sy = max(ARENA_TOP + 90.0, min(ARENA_BOTTOM - 90.0, game.player.y + uy * 225.0))
+        carrier = Enemy(sx, sy, speed=ROUND1_CARRIER_SPEED * 0.66, behavior="carrier")
+        game.enemies.append(carrier)
+        game.shockwaves.append(Shockwave(sx, sy, 8, 56, (255, 224, 86), lifetime=0.38, width=3))
+
+    def _spawn_step7_support(self, game: Game, anchor_x: float | None = None, anchor_y: float | None = None) -> None:
+        ax = WORLD_WIDTH * 0.5 if anchor_x is None else anchor_x
+        ay = WORLD_HEIGHT * 0.5 if anchor_y is None else anchor_y
+        # Triángulo equilátero alrededor del Orbe (siempre dentro del alcance de Pulso Blanco y lejos del jugador)
+        base_ang = math.atan2(game.player.y - ay, game.player.x - ax) + math.pi
+        radius = 190.0
+        for i in range(3):
+            ang = base_ang + i * (math.tau / 3.0)
+            gx = max(ARENA_LEFT + 60.0, min(ARENA_RIGHT - 60.0, ax + math.cos(ang) * radius))
+            gy = max(ARENA_TOP + 60.0, min(ARENA_BOTTOM - 60.0, ay + math.sin(ang) * radius))
+            # Evitar contacto inmediato si el Portador cayó pegado a una esquina
+            pdx = gx - game.player.x
+            pdy = gy - game.player.y
+            pdist = math.hypot(pdx, pdy)
+            if pdist < 120.0:
+                ux, uy = (pdx / pdist, pdy / pdist) if pdist > 1e-3 else (math.cos(ang), math.sin(ang))
+                gx = max(ARENA_LEFT + 60.0, min(ARENA_RIGHT - 60.0, game.player.x + ux * 135.0))
+                gy = max(ARENA_TOP + 60.0, min(ARENA_BOTTOM - 60.0, game.player.y + uy * 135.0))
             g = Enemy(gx, gy, speed=ROUND1_SHADOW_SPEED * 0.62, behavior="chase")
             game.enemies.append(g)
             game.shockwaves.append(Shockwave(gx, gy, 6, 40, (140, 180, 240), lifetime=0.30, width=2))
@@ -575,21 +673,51 @@ class TutorialManager:
                 self._mark(1)
 
         elif self.step_index == 6:
-            if self._carrier_defeated:
-                # Si el orbe expiró antes de recogerlo, generar uno nuevo en el centro
+            if self._step7_stage >= len(STEP7_POWERUP_SEQUENCE):
+                pass
+            elif self._step7_next_round_timer > 0.0:
+                self._step7_next_round_timer = max(0.0, self._step7_next_round_timer - dt)
+                if self._step7_next_round_timer <= 0.0:
+                    # Limpiar ventajas residuales para probar limpiamente el siguiente Power-up
+                    game.player.rainbow_timer = 0.0
+                    game.player.rainbow_invuln_timer = 0.0
+                    game.player.rainbow_trail.clear()
+                    game.player.overcharge_timer = 0.0
+                    game.player.energy = game.player.max_energy
+                    game.player.overheat_timer = 0.0
+                    game.rainbow_orbs.clear()
+                    self._spawn_step7_carrier(game, first_round=False)
+                    orb_key = STEP7_POWERUP_SEQUENCE[self._step7_stage]
+                    next_name = STEP7_POWERUP_NAMES[orb_key]
+                    game.floating_texts.append(
+                        FloatingText(
+                            game.player.x,
+                            game.player.y - 42,
+                            f"RONDA {self._step7_stage + 1}/3 · {next_name.upper()}",
+                            (255, 232, 108),
+                            lifetime=1.2,
+                        )
+                    )
+                    self._refresh_step7_checklist()
+            elif self._carrier_defeated:
+                # Si el orbe expiró antes de recogerlo, generar uno nuevo del Power-up de esta ronda
                 if not self._orb_picked_up and not any(o.alive for o in game.rainbow_orbs):
                     self._step7_orb_respawn_cd -= dt
                     if self._step7_orb_respawn_cd <= 0.0:
-                        orb = RainbowOrb(cx, cy, orb_type="rainbow", lifetime=18.0)
+                        orb_type = STEP7_POWERUP_SEQUENCE[self._step7_stage]
+                        orb = RainbowOrb(cx, cy, orb_type=orb_type, lifetime=18.0)
                         game.rainbow_orbs.append(orb)
                         game.shockwaves.append(Shockwave(cx, cy, 8, 52, (255, 224, 96), lifetime=0.35, width=3))
                         self._step7_orb_respawn_cd = 0.5
-                # Si ya no quedan sombras de apoyo vivas, marcar el 3er objetivo automáticamente
+                # Sincronizar y completar ronda cuando ya se recogió el orbe y cayeron las 3 sombras
                 if self._support_spawned and not any(e.alive for e in game.enemies):
-                    self._mark(2)
+                    if self._support_kills < 3:
+                        self._support_kills = 3
+                        self._refresh_step7_checklist()
+                    if self._orb_picked_up:
+                        self._complete_step7_round(game)
             elif not game.enemies:
-                carrier = Enemy(cx + 185.0, cy - 15.0, speed=ROUND1_CARRIER_SPEED * 0.66, behavior="carrier")
-                game.enemies.append(carrier)
+                self._spawn_step7_carrier(game, first_round=False)
 
         elif self.step_index == 7:
             if game.boss is None or (not game.boss.alive and not game.boss.dying):

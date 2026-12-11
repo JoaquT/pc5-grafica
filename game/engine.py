@@ -1000,6 +1000,8 @@ class Game:
                 elif self.state in (GameState.PLAYING, GameState.TUTORIAL):
                     if self.state == GameState.TUTORIAL and event.key == pygame.K_TAB:
                         self.tutorial.skip_step(self)
+                    elif self.state == GameState.TUTORIAL and event.key == pygame.K_BACKSPACE:
+                        self.tutorial.prev_step(self)
                     elif self.state == GameState.TUTORIAL and event.key == pygame.K_r:
                         self.tutorial.retry_step(self)
                     elif event.key in (pygame.K_1, pygame.K_KP1):
@@ -1129,6 +1131,9 @@ class Game:
                         nav = self.ui.get_tutorial_nav_rects()
                         if nav["skip"].collidepoint(event.pos):
                             self.tutorial.skip_step(self)
+                            continue
+                        if nav["prev"].collidepoint(event.pos):
+                            self.tutorial.prev_step(self)
                             continue
                         if nav["retry"].collidepoint(event.pos):
                             self.tutorial.retry_step(self)
@@ -1734,7 +1739,12 @@ class Game:
         if enemy.behavior == "voice":
             self._spawn_puddle(enemy.x, enemy.y)
         elif enemy.behavior == "carrier" and self.round_num == 1:
-            orb_type = random.choice(POWERUP_TYPES)
+            forced_orb = (
+                self.tutorial.get_forced_carrier_orb_type()
+                if self.state == GameState.TUTORIAL
+                else None
+            )
+            orb_type = forced_orb if forced_orb is not None else random.choice(POWERUP_TYPES)
             self.rainbow_orbs.append(RainbowOrb(enemy.x, enemy.y, orb_type=orb_type))
         elif enemy.behavior == "viral" and self.round_num == 1 and (not killed_by_rainbow or self.state == GameState.TUTORIAL):
             self._spawn_viral_split(enemy)
@@ -2986,7 +2996,6 @@ class Game:
                 step_desc=self.tutorial.step_description,
                 checklist=self.tutorial.get_checklist_items(),
                 show_rgb_guide=self.tutorial.show_rgb_guide,
-                show_complementary_guide=self.tutorial.show_complementary_guide,
                 show_powerup_legend=self.tutorial.show_powerup_legend,
                 step_done_timer=self.tutorial.step_done_timer,
                 combo_mult=self.get_combo_multiplier(),

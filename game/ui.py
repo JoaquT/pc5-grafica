@@ -415,9 +415,10 @@ class UIRenderer:
         y = HUD_HEIGHT + 12
         h = 28
         skip_r = pygame.Rect(SCREEN_WIDTH - 152, y, 134, h)
-        retry_r = pygame.Rect(skip_r.x - 122, y, 112, h)
+        prev_r = pygame.Rect(skip_r.x - 164, y, 154, h)
+        retry_r = pygame.Rect(prev_r.x - 122, y, 112, h)
         menu_r = pygame.Rect(retry_r.x - 108, y, 98, h)
-        return {"skip": skip_r, "retry": retry_r, "pause": menu_r}
+        return {"skip": skip_r, "prev": prev_r, "retry": retry_r, "pause": menu_r}
 
     def get_tutorial_complete_rects(self) -> list[pygame.Rect]:
         btn_w, btn_h = 280, 48
@@ -1387,17 +1388,17 @@ class UIRenderer:
 
         # Derecha: reglas actualizadas para las 2 Rondas
         right_x = div_x + 26
-        h_rules = self.font_heading.render("Cómo jugar (2 Rondas)", True, COLOR_PURE_WHITE)
+        h_rules = self.font_heading.render("Cómo jugar", True, COLOR_PURE_WHITE)
         surface.blit(h_rules, (right_x, card.y + 22))
 
         rules_lines = [
             ("• Rojo empuja, Verde frena y Azul atraviesa y rebota en bordes.", COLOR_TEXT_PRIMARY),
             ("• No repitas un color ya encendido o la sombra se abalanzará hacia ti.", COLOR_DANGER),
             (f"• Ronda 1: alcanza {ROUND1_TARGET_SCORE} pts encadenando bajas con Combo (x1 a x4).", COLOR_VICTORY),
-            ("• Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores (¡1 tiro los remata!).", (112, 250, 214)),
+            ("• Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores (1 tiro los remata!).", (112, 250, 214)),
             ("• El Portador suelta 3 orbes: Arcoíris, Sobrecarga Prismática (∞ energía) o Pulso Blanco.", (255, 228, 105)),
-            ("• Los espejos prismáticos mutan tus rayos y rebotan 1 vez balas enemigas.", (148, 232, 228)),
-            ("• Usa Espacio/Shift (Dash) para cruzar charcos y muros. ¡Al pasar a Ronda 2 curas +1 vida!", COLOR_TEXT_MUTED),
+            ("• Los espejos prismáticos mutan tus rayos y rebotan 1 vez las balas enemigas.", (148, 232, 228)),
+            ("• Usa Espacio/Shift para usar un Dash, te vuelves invulnerable mientras dure.", COLOR_TEXT_MUTED),
         ]
         for i, (line, col) in enumerate(rules_lines):
             txt = self.font_body.render(line, True, col)
@@ -1691,7 +1692,6 @@ class UIRenderer:
         step_desc: tuple[str, str],
         checklist: list[tuple[str, bool]],
         show_rgb_guide: bool,
-        show_complementary_guide: bool,
         show_powerup_legend: bool,
         step_done_timer: float,
         combo_mult: int,
@@ -1750,20 +1750,29 @@ class UIRenderer:
 
         # 2) Botones discretos de navegación del tutorial (esquina superior derecha bajo el HUD)
         nav_rects = self.get_tutorial_nav_rects()
+        can_prev = step_number > 1
         nav_specs = (
-            ("pause", "ESC · Pausa", (130, 170, 178)),
-            ("retry", "R · Reintentar", (255, 204, 96)),
-            ("skip", "Siguiente · TAB >", (110, 245, 205)),
+            ("pause", "ESC · Pausa", (130, 170, 178), True),
+            ("retry", "R · Reintentar", (255, 204, 96), True),
+            ("prev", "< Backspace · Anterior", (120, 210, 255), can_prev),
+            ("skip", "Siguiente · TAB >", (110, 245, 205), True),
         )
-        for key, label, accent in nav_specs:
+        for key, label, accent, enabled in nav_specs:
             r = nav_rects[key]
-            hovered = r.collidepoint(mouse_pos)
+            hovered = enabled and r.collidepoint(mouse_pos)
             pill = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-            bg_a = 228 if hovered else 188
+            if enabled:
+                bg_a = 228 if hovered else 188
+                border_col = (*accent, 235 if hovered else 150)
+                txt_col = COLOR_PURE_WHITE if hovered else accent
+            else:
+                bg_a = 128
+                border_col = (70, 92, 96, 110)
+                txt_col = (94, 116, 120)
             pygame.draw.rect(pill, (14, 24, 24, bg_a), pill.get_rect(), border_radius=8)
-            pygame.draw.rect(pill, (*accent, 235 if hovered else 150), pill.get_rect(), 1, border_radius=8)
+            pygame.draw.rect(pill, border_col, pill.get_rect(), 1, border_radius=8)
             surface.blit(pill, r.topleft)
-            txt = self.font_tiny.render(label, True, COLOR_PURE_WHITE if hovered else accent)
+            txt = self.font_tiny.render(label, True, txt_col)
             surface.blit(txt, txt.get_rect(center=r.center))
 
         # 3) Panel inferior semitransparente con descripción, checklist vivo y micro-guías
@@ -1829,43 +1838,28 @@ class UIRenderer:
             surface.blit(lbl, (box.right + 10, y_cursor))
             y_cursor += 21
 
-        # Micro-guía visual de Combinaciones RGB (Pasos 2 y 5)
+        # Micro-guía visual de Combinaciones RGB (Paso 2)
         if show_rgb_guide:
             y_cursor += 3
             strip_rect = pygame.Rect(card.x + 18, y_cursor, card.w - 36, 24)
             pygame.draw.rect(surface, (16, 28, 30), strip_rect, border_radius=6)
             pygame.draw.rect(surface, (46, 82, 78), strip_rect, 1, border_radius=6)
 
-            if show_complementary_guide:
-                entries = (
-                    ((255, 242, 52), "Amarillo → falta 3·Azul", CHANNEL_COLORS["b"]),
-                    ((48, 242, 255), "Cian → falta 1·Rojo", CHANNEL_COLORS["r"]),
-                    ((252, 62, 242), "Magenta → falta 2·Verde", CHANNEL_COLORS["g"]),
-                )
-                step_x = strip_rect.w // len(entries)
-                for i, (src_col, label, need_col) in enumerate(entries):
-                    ex = strip_rect.x + 16 + i * step_x
-                    cy = strip_rect.centery
-                    pygame.draw.circle(surface, src_col, (ex, cy), 5)
-                    pygame.draw.circle(surface, COLOR_PURE_WHITE, (ex, cy), 5, 1)
-                    txt = self.font_tiny.render(label, True, need_col)
-                    surface.blit(txt, txt.get_rect(midleft=(ex + 10, cy)))
-            else:
-                entries_rgb = (
-                    ((255, 242, 52), "R+G = Amarillo"),
-                    ((48, 242, 255), "G+B = Cian"),
-                    ((252, 62, 242), "R+B = Magenta"),
-                    (COLOR_PURE_WHITE, "R+G+B = Blanco (Purifica)"),
-                )
-                cx_draw = strip_rect.x + 16
-                cy = strip_rect.centery
-                for res_col, label in entries_rgb:
-                    pygame.draw.circle(surface, res_col, (cx_draw, cy), 5)
-                    pygame.draw.circle(surface, (220, 230, 240), (cx_draw, cy), 5, 1)
-                    txt = self.font_tiny.render(label, True, res_col)
-                    tr = txt.get_rect(midleft=(cx_draw + 9, cy))
-                    surface.blit(txt, tr)
-                    cx_draw = tr.right + 22
+            entries_rgb = (
+                ((255, 242, 52), "R+G = Amarillo"),
+                ((48, 242, 255), "G+B = Cian"),
+                ((252, 62, 242), "R+B = Magenta"),
+                (COLOR_PURE_WHITE, "R+G+B = Blanco (Purifica)"),
+            )
+            cx_draw = strip_rect.x + 16
+            cy = strip_rect.centery
+            for res_col, label in entries_rgb:
+                pygame.draw.circle(surface, res_col, (cx_draw, cy), 5)
+                pygame.draw.circle(surface, (220, 230, 240), (cx_draw, cy), 5, 1)
+                txt = self.font_tiny.render(label, True, res_col)
+                tr = txt.get_rect(midleft=(cx_draw + 9, cy))
+                surface.blit(txt, tr)
+                cx_draw = tr.right + 22
 
         # Micro-leyenda visual de los 3 Power-ups (Paso 7)
         elif show_powerup_legend:
@@ -1877,7 +1871,7 @@ class UIRenderer:
             pu_entries = (
                 (rb_col, "Arcoíris: prismático + escudo 3s"),
                 ((64, 246, 255), "Sobrecarga: ∞ energía + vel."),
-                ((255, 236, 130), "Pulso Blanco: onda 2 colores"),
+                ((255, 236, 130), "Pulso Blanco: genera onda con 2 colores"),
             )
             step_x = strip_rect.w // len(pu_entries)
             for i, (pcol, label) in enumerate(pu_entries):
