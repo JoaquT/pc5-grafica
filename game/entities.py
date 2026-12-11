@@ -82,6 +82,10 @@ from game.settings import (
     GREEN_SLOW_FACTOR,
     ESTRUENDO_SEPARATION_FORCE,
     ESTRUENDO_SEPARATION_RADIUS,
+    ESTRUENDO_SONIC_COOLDOWN,
+    ESTRUENDO_SONIC_PREP_DURATION,
+    ESTRUENDO_SONIC_RANGE_MAX,
+    ESTRUENDO_SONIC_RANGE_MIN,
     HUD_HEIGHT,
     ILLUSION_COLOR_DURATION,
     ILLUSION_CONVERGE_DURATION,
@@ -133,6 +137,11 @@ from game.settings import (
     PRISM_REGEN_DELAY,
     PRISM_REGEN_RATE,
     PRISM_SHOT_COST,
+    SONIC_WAVE_LIFETIME,
+    SONIC_WAVE_MAX_DISTANCE,
+    SONIC_WAVE_SPAN_END,
+    SONIC_WAVE_SPAN_START,
+    SONIC_WAVE_SPEED,
     PUDDLE_DURATION,
     PUDDLE_RADIUS,
     RAINBOW_DURATION,
@@ -491,6 +500,189 @@ class Bullet:
             surface.blit(halo, (ix - halo_r - 1, iy - halo_r - 1))
             pygame.draw.circle(surface, self.color, (ix, iy), self.radius)
             pygame.draw.circle(surface, COLOR_PURE_WHITE, (ix, iy), max(2, self.radius // 2))
+
+
+class SonicWave:
+    """Onda Sónica en Arco (Crescent Wave) lanzada a larga distancia por Estruendo.
+
+    Avanza en línea recta ensanchándose progresivamente, atraviesa enemigos/espejos,
+    usa colisión justa con 5 nodos a lo largo de la media luna y puede cruzarse con Dash.
+    """
+
+    _ARC_STEPS = (-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0)
+    _INNER_STEPS = (1.0, 0.68, 0.35, 0.0, -0.35, -0.68, -1.0)
+    _HIT_NODES = (-0.92, -0.46, 0.0, 0.46, 0.92)
+
+    def __init__(
+        self,
+        x: float,
+        y: float,
+        angle: float,
+        speed: float = SONIC_WAVE_SPEED,
+        max_lifetime: float = SONIC_WAVE_LIFETIME,
+        max_distance: float = SONIC_WAVE_MAX_DISTANCE,
+    ) -> None:
+        self.x = x
+        self.y = y
+        self.angle = angle
+        self.cos_a = math.cos(angle)
+        self.sin_a = math.sin(angle)
+        self.perp_x = -self.sin_a
+        self.perp_y = self.cos_a
+        self.vx = self.cos_a * speed
+        self.vy = self.sin_a * speed
+        self.speed = speed
+        self.age = 0.0
+        self.max_lifetime = max(0.2, max_lifetime)
+        self.distance_traveled = 0.0
+        self.max_distance = max(80.0, max_distance)
+        self.alive = True
+
+        # Buffer SRCALPHA reutilizable (0 asignaciones por fotograma)
+        buf_size = int(SONIC_WAVE_SPAN_END * 1.55 + 40)
+        buf_size += buf_size % 2
+        self._buf_size = buf_size
+        self._buf_half = buf_size // 2
+        self._buf = pygame.Surface((buf_size, buf_size), pygame.SRCALPHA)
+
+    @property
+    def progress(self) -> float:
+        t_prog = self.age / self.max_lifetime
+        d_prog = self.distance_traveled / self.max_distance
+        return max(0.0, min(1.0, max(t_prog, d_prog)))
+
+    @property
+    def span(self) -> float:
+        return SONIC_WAVE_SPAN_START + (SONIC_WAVE_SPAN_END - SONIC_WAVE_SPAN_START) * self.progress
+
+    @property
+    def fade(self) -> float:
+        p = self.progress
+        if p < 0.78:
+            return 1.0
+        return max(0.0, (1.0 - p) / 0.22)
+
+    def update(self, dt: float) -> None:
+        if not self.alive:
+            return
+        step = self.speed * dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.age += dt
+        self.distance_traveled += step
+
+        if (
+            self.age >= self.max_lifetime
+            or self.distance_traveled >= self.max_distance
+            or self.x < ARENA_LEFT - 18
+            or self.x > ARENA_RIGHT + 18
+            or self.y < ARENA_TOP - 18
+            or self.y > ARENA_BOTTOM + 18
+        ):
+            self.alive = False
+
+    def hits_circle(self, cx: float, cy: float, radius: float) -> bool:
+        """Colisión justa en forma de media luna (5 círculos pequeños sobre el arco real)."""
+        if not self.alive or self.fade < 0.14:
+            return False
+        half_span = self.span * 0.5
+        broad_r = half_span + radius + 16.0
+        dx0 = cx - self.x
+        dy0 = cy - self.y
+        if dx0 * dx0 + dy0 * dy0 > broad_r * broad_r:
+            return False
+
+        bow = half_span * 0.48
+        cos_a, sin_a = self.cos_a, self.sin_a
+        perp_x, perp_y = self.perp_x, self.perp_y
+        for t in self._HIT_NODES:
+            lat = t * half_span
+            fwd = bow * (1.0 - t * t) - bow * 0.30
+            nx = self.x + cos_a * fwd + perp_x * lat
+            ny = self.y + sin_a * fwd + perp_y * lat
+            node_r = (8.8 - 2.6 * abs(t)) + radius
+            ndx = cx - nx
+            ndy = cy - ny
+            if ndx * ndx + ndy * ndy <= node_r * node_r:
+                return True
+        return False
+
+    def _build_crescent_points(
+        self,
+        cx: float,
+        cy: float,
+        half_span: float,
+        bow: float,
+        thickness: float,
+        fwd_offset: float = 0.0,
+    ) -> list[tuple[float, float]]:
+        cos_a, sin_a = self.cos_a, self.sin_a
+        perp_x, perp_y = self.perp_x, self.perp_y
+        pts: list[tuple[float, float]] = []
+        for t in self._ARC_STEPS:
+            t2 = t * t
+            lat = t * half_span
+            fwd = fwd_offset + bow * (1.0 - t2) - bow * 0.30 + thickness * 0.55 * (1.0 - 0.72 * t2)
+            pts.append((cx + cos_a * fwd + perp_x * lat, cy + sin_a * fwd + perp_y * lat))
+        for t in self._INNER_STEPS:
+            t2 = t * t
+            lat = t * half_span * 0.95
+            fwd = fwd_offset + bow * (1.0 - t2) - bow * 0.30 - thickness * 0.45 * (1.0 - 0.88 * t2)
+            pts.append((cx + cos_a * fwd + perp_x * lat, cy + sin_a * fwd + perp_y * lat))
+        return pts
+
+    def draw(
+        self,
+        surface: pygame.Surface,
+        elapsed_time: float,
+        cam_offset: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        if not self.alive:
+            return
+        sx = self.x - cam_offset[0]
+        sy = self.y - cam_offset[1]
+        sw, sh = surface.get_size()
+        half_b = self._buf_half
+        if sx < -half_b or sx > sw + half_b or sy < -half_b or sy > sh + half_b:
+            return
+
+        fade = self.fade
+        if fade <= 0.02:
+            return
+
+        half_span = self.span * 0.5
+        bow = half_span * 0.48
+        pulse = 0.92 + 0.08 * math.sin(elapsed_time * 26.0 + self.age * 12.0)
+
+        self._buf.fill((0, 0, 0, 0))
+        c = float(half_b)
+
+        # 1. Estela oscura arcana detrás de la onda
+        wake_pts = self._build_crescent_points(c, c, half_span * 1.04, bow * 1.06, 17.0, fwd_offset=-9.0)
+        pygame.draw.polygon(self._buf, (44, 16, 86, int(115 * fade)), wake_pts)
+
+        # 2. Chispas sónicas rezagadas en la estela
+        for i, lat_frac in enumerate((-0.62, 0.0, 0.62)):
+            trail_dist = 13.0 + ((self.age * 48.0 + i * 7.0) % 12.0)
+            lat = lat_frac * half_span * 0.78
+            px = int(c - self.cos_a * trail_dist + self.perp_x * lat)
+            py = int(c - self.sin_a * trail_dist + self.perp_y * lat)
+            sp_col = (128, 244, 255, int(185 * fade)) if i == 1 else (206, 98, 255, int(165 * fade))
+            pygame.draw.circle(self._buf, sp_col, (px, py), 2 if i != 1 else 3)
+
+        # 3. Halo medio violeta-magenta del arco
+        outer_pts = self._build_crescent_points(c, c, half_span * 1.02, bow, 15.0 * pulse, fwd_offset=-1.5)
+        pygame.draw.polygon(self._buf, (186, 60, 248, int(205 * fade)), outer_pts)
+
+        # 4. Núcleo brillante cian eléctrico
+        mid_pts = self._build_crescent_points(c, c, half_span * 0.94, bow * 0.98, 9.2 * pulse, fwd_offset=1.0)
+        pygame.draw.polygon(self._buf, (92, 242, 255, int(238 * fade)), mid_pts)
+
+        # 5. Filo frontal blanco incandescente
+        core_pts = self._build_crescent_points(c, c, half_span * 0.80, bow * 0.95, 4.2, fwd_offset=3.2)
+        pygame.draw.polygon(self._buf, (242, 254, 255, int(252 * fade)), core_pts)
+
+        surface.blit(self._buf, (int(sx) - half_b, int(sy) - half_b))
 
 
 class PrismPillar:
@@ -1757,10 +1949,10 @@ class Player:
         bullet = Bullet(bx, by, vx, vy, channel=self.selected_channel, is_enemy=False)
         return bullet, just_overheated
 
-    def take_damage(self) -> bool:
+    def take_damage(self, amount: int = 1) -> bool:
         if self.is_invulnerable or self.hp <= 0:
             return False
-        self.hp = max(0, self.hp - 1)
+        self.hp = max(0, self.hp - max(1, int(amount)))
         self.invuln_timer = PLAYER_INVULN_DURATION
         return True
 
@@ -3054,13 +3246,20 @@ class JumperEnemy(Enemy):
         self.cycles_remaining = self.max_cycles
         self.armor_crack_flash = 0.0
 
-        self.leap_state = "chase"  # "chase" | "prep" | "air" | "recover"
+        self.leap_state = "chase"  # "chase" | "prep" | "air" | "recover" | "sonic_prep"
         self.leap_timer = 0.0
         self.leap_cooldown = random.uniform(2.2, JUMPER_LEAP_COOLDOWN)
         self.leap_start = (x, y)
         self.leap_target = (x, y)
         self.height_offset = 0.0
         self.air_scale = 1.0
+
+        self.sonic_cooldown = random.uniform(2.2, ESTRUENDO_SONIC_COOLDOWN)
+        self.sonic_timer = 0.0
+        self.sonic_aim_angle = 0.0
+        self.just_started_sonic_prep = False
+        self.just_fired_sonic = False
+        self.pending_sonic_wave: SonicWave | None = None
 
         self.just_leaped = False
         self.just_landed = False
@@ -3071,7 +3270,7 @@ class JumperEnemy(Enemy):
         return self.leap_state == "air"
 
     def apply_knockback(self, dir_x: float, dir_y: float) -> None:
-        if self.is_airborne or self.leap_state == "prep":
+        if self.is_airborne or self.leap_state in ("prep", "sonic_prep"):
             return
         # Tanque pesado: recibe menos retroceso
         if self.purifying or not self.alive or self.dash_timer > 0.0:
@@ -3131,6 +3330,8 @@ class JumperEnemy(Enemy):
             self.magnet_timer = 0.0
             self.dash_timer = 0.0
             self.leap_state = "recover"
+            self.sonic_timer = 0.0
+            self.pending_sonic_wave = None
             self.height_offset = 0.0
             self.air_scale = 1.0
             return True, None
@@ -3155,6 +3356,11 @@ class JumperEnemy(Enemy):
                         self.leap_state = "chase"
                         self.leap_cooldown = 1.4
                         self.air_scale = 1.0
+                    elif self.leap_state == "sonic_prep":
+                        self.leap_state = "chase"
+                        self.sonic_timer = 0.0
+                        self.sonic_cooldown = 1.6
+                        self.air_scale = 1.0
                 elif combo == "magenta":
                     self.magnet_timer = MAGENTA_PULL_DURATION
 
@@ -3171,6 +3377,9 @@ class JumperEnemy(Enemy):
         self.just_leaped = False
         self.just_landed = False
         self.just_started_prep = False
+        self.just_started_sonic_prep = False
+        self.just_fired_sonic = False
+        self.pending_sonic_wave = None
         ldx = player.x - self.x
         ldy = player.y - self.y
         if abs(ldx) > 0.001 or abs(ldy) > 0.001:
@@ -3178,8 +3387,11 @@ class JumperEnemy(Enemy):
 
         if self.armor_crack_flash > 0.0:
             self.armor_crack_flash = max(0.0, self.armor_crack_flash - dt)
-        if self.leap_cooldown > 0.0 and self.leap_state == "chase":
-            self.leap_cooldown = max(0.0, self.leap_cooldown - dt)
+        if self.leap_state == "chase":
+            if self.leap_cooldown > 0.0:
+                self.leap_cooldown = max(0.0, self.leap_cooldown - dt)
+            if self.sonic_cooldown > 0.0:
+                self.sonic_cooldown = max(0.0, self.sonic_cooldown - dt)
 
         if self.purifying:
             self.age += dt
@@ -3280,7 +3492,44 @@ class JumperEnemy(Enemy):
                 self.leap_cooldown = JUMPER_LEAP_COOLDOWN
             return False, None
 
-        # Estado "chase": comprobar si entra en rango para preparar el salto
+        # Fase especial: Carga de Onda Sónica a larga distancia (~0.50 s)
+        if self.leap_state == "sonic_prep":
+            self.age += dt
+            if self.hit_pulse > 0.0:
+                self.hit_pulse = max(0.0, self.hit_pulse - dt)
+            if self.dark_flash_timer > 0.0:
+                self.dark_flash_timer = max(0.0, self.dark_flash_timer - dt)
+            for key in self.secondary_cooldowns:
+                if self.secondary_cooldowns[key] > 0.0:
+                    self.secondary_cooldowns[key] = max(0.0, self.secondary_cooldowns[key] - dt)
+            self.rgb.update(dt)
+            if self.freeze_timer > 0.0:
+                self.freeze_timer = max(0.0, self.freeze_timer - dt)
+                return False, None
+
+            self.vx = 0.0
+            self.vy = 0.0
+            self.height_offset = 0.0
+            self.air_scale = 1.0
+            self.sonic_aim_angle = math.atan2(player.y - self.y, player.x - self.x)
+            self.facing_angle = self.sonic_aim_angle
+            if abs(player.x - self.x) > 4.0:
+                self.facing_right = (player.x - self.x) >= 0.0
+
+            self.sonic_timer -= dt
+            if self.sonic_timer <= 0.0:
+                release_angle = math.atan2(player.y - self.y, player.x - self.x)
+                spawn_off = self.radius * 0.85
+                sx = self.x + math.cos(release_angle) * spawn_off
+                sy = self.y + math.sin(release_angle) * spawn_off
+                self.pending_sonic_wave = SonicWave(sx, sy, release_angle)
+                self.just_fired_sonic = True
+                self.leap_state = "chase"
+                self.sonic_cooldown = ESTRUENDO_SONIC_COOLDOWN + random.uniform(-0.35, 0.45)
+                self.leap_cooldown = max(self.leap_cooldown, 1.1)
+            return False, None
+
+        # Estado "chase": prioridad táctica al salto cercano; a larga distancia carga Onda Sónica
         dist = math.hypot(player.x - self.x, player.y - self.y)
         if (
             self.leap_cooldown <= 0.0
@@ -3298,6 +3547,24 @@ class JumperEnemy(Enemy):
             self.vx = 0.0
             self.vy = 0.0
             self.facing_angle = math.atan2(ty - self.y, tx - self.x)
+            return False, None
+
+        if (
+            self.sonic_cooldown <= 0.0
+            and self.freeze_timer <= 0.0
+            and self.dash_timer <= 0.0
+            and self.armor_crack_flash <= 0.0
+            and ESTRUENDO_SONIC_RANGE_MIN <= dist <= ESTRUENDO_SONIC_RANGE_MAX
+        ):
+            self.leap_state = "sonic_prep"
+            self.sonic_timer = ESTRUENDO_SONIC_PREP_DURATION
+            self.sonic_aim_angle = math.atan2(player.y - self.y, player.x - self.x)
+            self.facing_angle = self.sonic_aim_angle
+            if abs(player.x - self.x) > 4.0:
+                self.facing_right = (player.x - self.x) >= 0.0
+            self.just_started_sonic_prep = True
+            self.vx = 0.0
+            self.vy = 0.0
             return False, None
 
         return super().update(dt, player, neighbors, pillars, trees=trees)
@@ -3338,6 +3605,30 @@ class JumperEnemy(Enemy):
                 pygame.draw.circle(ring, (255, 200, 210, 175), (c, c), fill_r, 1)
                 surface.blit(ring, (tx - c, ty - c))
 
+        if self.leap_state == "sonic_prep":
+            gx = int(self.x - cam_x)
+            gy = int(self.y - cam_y)
+            prog = 1.0 - max(0.0, self.sonic_timer / max(0.01, ESTRUENDO_SONIC_PREP_DURATION))
+            if not (gx + 90 < 0 or gx - 90 > sw or gy + 90 < 0 or gy - 90 > sh):
+                ring_r = int(self.radius + 26 - 10 * prog)
+                ring_s = ring_r * 2 + 12
+                rsurf = pygame.Surface((ring_s, ring_s), pygame.SRCALPHA)
+                rc = ring_s // 2
+                pygame.draw.circle(rsurf, (165, 72, 245, int(68 + 85 * prog)), (rc, rc), ring_r, 3)
+                pygame.draw.circle(rsurf, (105, 242, 255, int(90 + 135 * prog)), (rc, rc), max(8, ring_r - 6), 2)
+                surface.blit(rsurf, (gx - rc, gy - rc))
+                # Pequeño arco direccional apuntando hacia el jugador para telegrafiar la trayectoria
+                ang = self.sonic_aim_angle
+                chev_d = self.radius + 20.0 + 10.0 * prog
+                pts = _rotate_points(
+                    [(chev_d + 10.0, 0.0), (chev_d - 2.0, -16.0), (chev_d + 3.0, 0.0), (chev_d - 2.0, 16.0)],
+                    ang,
+                    gx,
+                    gy,
+                )
+                pygame.draw.polygon(surface, (118, 246, 255), pts)
+                pygame.draw.polygon(surface, (235, 254, 255), pts, 1)
+
         # Sombra pegada al suelo avanzando en línea recta durante el vuelo
         if self.leap_state == "air":
             gx = int(self.x - cam_x)
@@ -3371,10 +3662,14 @@ class JumperEnemy(Enemy):
         r = self.radius * scale
 
         # Halo denso del tanque
-        glow_r = int(r * (1.75 if (self.purifying or self.leap_state == "prep") else 1.48))
+        glow_r = int(r * (1.82 if (self.purifying or self.leap_state in ("prep", "sonic_prep")) else 1.48))
         glow = pygame.Surface((glow_r * 2 + 4, glow_r * 2 + 4), pygame.SRCALPHA)
         if self.purifying or self.armor_crack_flash > 0.22:
             g_col, g_a = COLOR_PURE_WHITE, 180
+        elif self.leap_state == "sonic_prep":
+            s_prog = 1.0 - max(0.0, self.sonic_timer / max(0.01, ESTRUENDO_SONIC_PREP_DURATION))
+            g_col = (int(165 - 55 * s_prog), int(120 + 122 * s_prog), 255)
+            g_a = int(115 + 95 * s_prog)
         elif self.leap_state == "prep":
             g_col, g_a = (225, 92, 245), 145
         elif is_lit:
@@ -3429,6 +3724,11 @@ class JumperEnemy(Enemy):
                         row_idx = 3
                         rec_prog = (elapsed_rec - impact_dur) / max(0.01, JUMPER_RECOVER_DURATION - impact_dur)
                         frame_idx = 2 if rec_prog < 0.52 else 3
+                elif self.leap_state == "sonic_prep":
+                    # Fila 0 (2-3): carga sónica con destello violeta-cian creciente en los puños
+                    prog = 1.0 - max(0.0, self.sonic_timer / max(0.01, ESTRUENDO_SONIC_PREP_DURATION))
+                    row_idx = 0
+                    frame_idx = 2 if prog < 0.52 else 3
                 elif self.leap_state == "prep":
                     # Fila 0 (2-3): preparación / carga con vórtice antes del salto
                     prog = 1.0 - max(0.0, self.leap_timer / max(0.01, JUMPER_PREP_DURATION))
@@ -3447,16 +3747,32 @@ class JumperEnemy(Enemy):
                     sw_s, sh_s = spr.get_size()
                     if not self.is_airborne:
                         pygame.draw.ellipse(surface, (8, 10, 14), (int(sx) - 38, int(sy) + 22, 76, 18))
-                    if is_lit or self.dark_flash_timer > 0.0 or self.leap_state == "prep":
+                    if is_lit or self.dark_flash_timer > 0.0 or self.leap_state in ("prep", "sonic_prep"):
                         ring_col = (
                             COLOR_DANGER
                             if self.dark_flash_timer > 0.0
-                            else (COLOR_WARNING if self.leap_state == "prep" else color)
+                            else (
+                                (110, 242, 255)
+                                if self.leap_state == "sonic_prep"
+                                else (COLOR_WARNING if self.leap_state == "prep" else color)
+                            )
                         )
                         pygame.draw.circle(surface, ring_col, (int(sx), int(sy)), int(self.radius + 14), 2)
                     # Alinear base sobre el suelo en tierra, o centrado en el aire
                     blit_y = (int(sy) - sh_s // 2) if self.is_airborne else (int(sy) - sh_s + 36)
                     surface.blit(spr, (int(sx) - sw_s // 2, blit_y))
+
+                    if self.leap_state == "sonic_prep":
+                        s_prog = 1.0 - max(0.0, self.sonic_timer / max(0.01, ESTRUENDO_SONIC_PREP_DURATION))
+                        fx_sign = 1.0 if self.facing_right else -1.0
+                        flare_r = int(7 + 9 * s_prog)
+                        fsurf = pygame.Surface((flare_r * 2 + 4, flare_r * 2 + 4), pygame.SRCALPHA)
+                        fc = flare_r + 2
+                        pygame.draw.circle(fsurf, (188, 76, 255, int(115 + 95 * s_prog)), (fc, fc), flare_r)
+                        pygame.draw.circle(fsurf, (120, 248, 255, int(155 + 95 * s_prog)), (fc, fc), max(3, flare_r // 2))
+                        pygame.draw.circle(fsurf, COLOR_PURE_WHITE, (fc, fc), max(2, flare_r // 4))
+                        for ox, oy in ((int(fx_sign * 26), -6), (int(-fx_sign * 20), -2)):
+                            surface.blit(fsurf, (int(sx) + ox - fc, int(sy) + oy - fc))
 
                     if self.freeze_timer > 0.0 and not self.purifying:
                         ice_r = self.radius + 16

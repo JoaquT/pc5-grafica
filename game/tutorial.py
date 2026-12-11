@@ -43,7 +43,7 @@ TUTORIAL_STEP_TITLES: tuple[str, ...] = (
     "Movimiento y Dash",
     "Mezcla RGB y Purificación",
     "Anti-Spam y Combos",
-    "Tirador («Voz») y Espejos",
+    "Voz y Espejos",
     "Eco Viral y Mini-Ecos",
     "Estruendo (Tanque de 2 Ciclos)",
     "Portador de Orbe y Power-ups",
@@ -65,14 +65,14 @@ TUTORIAL_STEP_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "Los Espejos mutan tus rayos (R→G→B) al rebotar y devuelven 1 vez balas enemigas.",
-        "Esquiva los disparos de la «Voz» (dejan charcos lentos) y purifícala con RGB.",
+        "Esquiva los disparos de Voz y purifícala con RGB, al morir dejan charcos que ralentizan al pasar",
     ),
     (
         "El Eco Viral se divide en 2 Mini-Ecos pre-cargados con 2 colores al purificarlo.",
         "Mira su color y remátalos con 1 solo disparo del color complementario faltante.",
     ),
     (
-        "El Estruendo realiza un salto con onda expansiva al caer: ¡esquiva el círculo!",
+        "El Estruendo salta con impacto y lanza ondas sónicas desde lejos: ¡crúzalas con Dash!",
         "Es un tanque pesado que requiere 2 ciclos RGB completos para ser purificado.",
     ),
     (
@@ -189,6 +189,7 @@ class TutorialManager:
         game.boss = None
         game.bullets.clear()
         game.enemy_bullets.clear()
+        game.sonic_waves.clear()
         game.spike_zones.clear()
         game.barriers.clear()
         game.puddles.clear()
@@ -220,6 +221,7 @@ class TutorialManager:
 
         game.bullets.clear()
         game.enemy_bullets.clear()
+        game.sonic_waves.clear()
         game.enemies.clear()
         game.puddles.clear()
         game.rainbow_orbs.clear()
@@ -391,16 +393,7 @@ class TutorialManager:
         if game.player.hp < 1:
             game.player.hp = 1
         self.regen_hp_timer = 1.0
-        game.floating_texts.append(
-            FloatingText(
-                game.player.x,
-                game.player.y - 44,
-                "En partida real perderías 1 corazón y el combo",
-                COLOR_WARNING,
-                lifetime=1.45,
-                vy=-28.0,
-            )
-        )
+        
 
     def on_jumper_armor_break(self, game: Game) -> None:
         if self.completed or self.step_done_timer > 0.0:

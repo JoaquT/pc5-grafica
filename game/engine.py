@@ -29,6 +29,7 @@ from game.entities import (
     RumorPuddle,
     ShadowBarrier,
     ShadowSpikeZone,
+    SonicWave,
     hsv_color,
 )
 from game.forest import ForestEnvironment
@@ -58,6 +59,7 @@ from game.settings import (
     ENEMY_LIT_LIGHT_RADIUS,
     ENEMY_RADIUS,
     ENEMY_SCORES,
+    ESTRUENDO_DAMAGE,
     FPS,
     FRAGMENT_BULLET_SPEED,
     FRAGMENT_LIGHT_RADIUS,
@@ -186,6 +188,7 @@ class Game:
         self.forest.generate(self.pillars, (self.player.x, self.player.y))
         self.bullets: list[Bullet] = []
         self.enemy_bullets: list[Bullet] = []
+        self.sonic_waves: list[SonicWave] = []
         self.enemies: list[Enemy] = []
         self.puddles: list[RumorPuddle] = []
         self.rainbow_orbs: list[RainbowOrb] = []
@@ -267,6 +270,7 @@ class Game:
         self.forest.generate(self.pillars, (self.player.x, self.player.y))
         self.bullets.clear()
         self.enemy_bullets.clear()
+        self.sonic_waves.clear()
         self.enemies.clear()
         self.puddles.clear()
         self.rainbow_orbs.clear()
@@ -705,6 +709,7 @@ class Game:
 
         self.enemies.clear()
         self.enemy_bullets.clear()
+        self.sonic_waves.clear()
         self.bullets.clear()
         self.rainbow_orbs.clear()
         self.puddles.clear()
@@ -1379,6 +1384,9 @@ class Game:
             if was_alive and not ebullet.alive and ebullet.leaves_puddle:
                 self._spawn_puddle(ebullet.x, ebullet.y)
 
+        for wave in self.sonic_waves:
+            wave.update(dt)
+
         for enemy in self.enemies:
             just_exploded, voice_bullet = enemy.update(
                 dt,
@@ -1407,6 +1415,32 @@ class Game:
                         speed_range=(60.0, 165.0),
                         radius_range=(2.2, 4.4),
                         lifetime_range=(0.18, 0.36),
+                    )
+                if enemy.just_started_sonic_prep:
+                    self.sound.play("estruendo_sonic_charge")
+                    self.shockwaves.append(
+                        Shockwave(enemy.x, enemy.y, 12, 56, (162, 118, 255), lifetime=0.30, width=2)
+                    )
+                if enemy.just_fired_sonic and enemy.pending_sonic_wave is not None:
+                    wave = enemy.pending_sonic_wave
+                    self.sonic_waves.append(wave)
+                    self.sound.play("estruendo_sonic")
+                    self._trigger_shake(0.11, 3.0)
+                    self.shockwaves.append(
+                        Shockwave(wave.x, wave.y, 8, 46, (112, 242, 255), lifetime=0.22, width=3)
+                    )
+                    self.light_flares.append(
+                        LightFlare(wave.x, wave.y, 120, (142, 196, 255), 0.24, intensity=0.95)
+                    )
+                    spawn_burst(
+                        self.particles,
+                        wave.x,
+                        wave.y,
+                        [(110, 244, 255), (195, 78, 252), COLOR_PURE_WHITE],
+                        count=10,
+                        speed_range=(65.0, 175.0),
+                        radius_range=(2.0, 4.2),
+                        lifetime_range=(0.16, 0.34),
                     )
                 if enemy.just_landed:
                     self._on_jumper_slam(enemy)
@@ -1495,6 +1529,7 @@ class Game:
 
         self.bullets = [b for b in self.bullets if b.alive]
         self.enemy_bullets = [b for b in self.enemy_bullets if b.alive]
+        self.sonic_waves = [w for w in self.sonic_waves if w.alive]
         self.enemies = [e for e in self.enemies if e.alive]
         self.rainbow_orbs = [o for o in self.rainbow_orbs if o.alive]
 
@@ -1556,7 +1591,7 @@ class Game:
         dyp = self.player.y - jumper.y
         slam_r = JUMPER_SLAM_RADIUS + self.player.radius * 0.45
         if dxp * dxp + dyp * dyp <= slam_r * slam_r:
-            self._damage_player()
+            self._damage_player(ESTRUENDO_DAMAGE)
 
     def _update_effects(self, dt: float) -> None:
         for p in self.particles:
@@ -1846,6 +1881,24 @@ class Game:
                     lifetime_range=(0.14, 0.28),
                 )
 
+        for wave in self.sonic_waves:
+            if not wave.alive:
+                continue
+            dx = wave.x - px
+            dy = wave.y - py
+            if dx * dx + dy * dy <= rad_sq:
+                wave.alive = False
+                spawn_burst(
+                    self.particles,
+                    wave.x,
+                    wave.y,
+                    [COLOR_PURE_WHITE, (115, 246, 255), (198, 92, 252)],
+                    count=9,
+                    speed_range=(55.0, 155.0),
+                    radius_range=(2.0, 4.2),
+                    lifetime_range=(0.16, 0.32),
+                )
+
     def _start_boss_death_sequence(self, boss: Boss, reason: str) -> None:
         """Inicia la secuencia dramática de derrota del Jefe (1.8 s) congelando el temporizador."""
         if not boss.dying:
@@ -1853,6 +1906,7 @@ class Game:
         self.sound.stop_music(fade_ms=500)
         self.sound.play("boss_crit")
         self.enemy_bullets.clear()
+        self.sonic_waves.clear()
         self.bullets.clear()
         self.puddles.clear()
         self._clear_boss_hazards()
@@ -2079,28 +2133,30 @@ class Game:
             )
             self._show_banner("¡Ilusión rota!", sub, duration=2.4)
 
-    def _damage_player(self) -> None:
-        if self.player.take_damage():
+    def _damage_player(self, amount: int = 1) -> None:
+        dmg = max(1, int(amount))
+        if self.player.take_damage(dmg):
             self.sound.play("player_damage")
             self._reset_combo(notify=True)
             self.damage_vignette_timer = DAMAGE_VIGNETTE_DURATION
-            self._trigger_shake(0.22, 6.5)
+            self._trigger_shake(0.26 if dmg >= 2 else 0.22, 8.5 if dmg >= 2 else 6.5)
             self.shockwaves.append(
-                Shockwave(self.player.x, self.player.y, 8, 52, COLOR_DANGER, lifetime=0.3, width=3)
+                Shockwave(self.player.x, self.player.y, 8, 62 if dmg >= 2 else 52, COLOR_DANGER, lifetime=0.3, width=3)
             )
             spawn_burst(
                 self.particles,
                 self.player.x,
                 self.player.y,
                 [COLOR_DANGER, (255, 160, 175), COLOR_PURE_WHITE],
-                count=16,
+                count=22 if dmg >= 2 else 16,
                 speed_range=(80.0, 220.0),
             )
             if self.state == GameState.TUTORIAL:
                 self.tutorial.on_player_damaged(self)
             else:
+                label = f"-{dmg} VIDAS" if dmg > 1 else "-1 VIDA"
                 self.floating_texts.append(
-                    FloatingText(self.player.x, self.player.y - 26, "-1 VIDA", COLOR_DANGER, lifetime=0.85)
+                    FloatingText(self.player.x, self.player.y - 26, label, COLOR_DANGER, lifetime=0.95 if dmg > 1 else 0.85)
                 )
 
     def _handle_collisions(self) -> None:
@@ -2451,7 +2507,7 @@ class Game:
                     continue
                 hit_r = enemy.radius + pr - 3.0
                 if dist_sq < hit_r * hit_r:
-                    self._damage_player()
+                    self._damage_player(ESTRUENDO_DAMAGE if isinstance(enemy, JumperEnemy) else 1)
 
         # 7. Contacto con Jefe Final / 3 Tigres
         if self.boss is not None and self.boss.alive:
@@ -2497,6 +2553,40 @@ class Game:
                     if ebullet.leaves_puddle:
                         self._spawn_puddle(ebullet.x, ebullet.y)
                     self._damage_player()
+
+        # 9b. Ondas Sónicas en Arco de Estruendo (el Dash las cruza limpiamente; el Escudo Arcoíris las bloquea)
+        for wave in self.sonic_waves:
+            if not wave.alive:
+                continue
+            if not wave.hits_circle(px, py, pr - 2):
+                continue
+            if self.player.is_dashing:
+                continue
+            if self.player.is_rainbow_invulnerable:
+                wave.alive = False
+                spawn_burst(
+                    self.particles,
+                    px,
+                    py,
+                    [COLOR_PURE_WHITE, (255, 228, 128), (110, 246, 255)],
+                    count=12,
+                    speed_range=(70.0, 190.0),
+                    radius_range=(2.0, 4.2),
+                    lifetime_range=(0.16, 0.34),
+                )
+            elif not self.player.is_invulnerable:
+                wave.alive = False
+                spawn_burst(
+                    self.particles,
+                    px,
+                    py,
+                    [(110, 244, 255), (196, 72, 250), COLOR_PURE_WHITE],
+                    count=12,
+                    speed_range=(75.0, 195.0),
+                    radius_range=(2.0, 4.2),
+                    lifetime_range=(0.16, 0.34),
+                )
+                self._damage_player(ESTRUENDO_DAMAGE)
 
     def _apply_dynamic_lighting(self, cam_offset: tuple[float, float]) -> None:
         """Capa 6: Penumbra nocturna (tinte azul profundo + atmósfera tensa al 50% en Ronda 1)."""
@@ -2601,6 +2691,16 @@ class Game:
                 else:
                     self.lighting.add_light(ebullet.x - cam_x, ebullet.y - cam_y, 52, (195, 75, 175), intensity=0.68)
 
+        for wave in self.sonic_waves:
+            if wave.alive and wave.fade > 0.05:
+                self.lighting.add_light(
+                    wave.x - cam_x,
+                    wave.y - cam_y,
+                    wave.span * 1.45,
+                    (128, 212, 255),
+                    intensity=0.88 * wave.fade,
+                )
+
         for enemy in self.enemies:
             if not enemy.alive:
                 continue
@@ -2636,7 +2736,10 @@ class Game:
                         (255, 72, 92),
                         intensity=0.68,
                     )
-                self.lighting.add_light(sx, sy, 124, (245, 172, 132), intensity=0.92)
+                if enemy.leap_state == "sonic_prep":
+                    self.lighting.add_light(sx, sy, 152, (145, 210, 255), intensity=1.12)
+                else:
+                    self.lighting.add_light(sx, sy, 128, (192, 156, 248), intensity=0.94)
             else:
                 # Fantasma común / zigzag: halo espectral suave para que su pixel art sea siempre nítido
                 self.lighting.add_light(sx, sy, 84, (152, 172, 230), intensity=0.76)
@@ -2823,6 +2926,8 @@ class Game:
             bullet.draw(self.world_surface, cam_offset)
         for ebullet in self.enemy_bullets:
             ebullet.draw(self.world_surface, cam_offset)
+        for wave in self.sonic_waves:
+            wave.draw(self.world_surface, self.sim_time, cam_offset)
 
         # Saltadores en el aire se dibujan por encima de las entidades terrestres
         for jumper in airborne_jumpers:

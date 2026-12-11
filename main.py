@@ -14,7 +14,15 @@ if sys.platform == "emscripten":
         import platform
 
         platform.window.canvas.style.imageRendering = "pixelated"
-        platform.window.canvas.oncontextmenu = lambda _evt=None: False
+        platform.window.eval(
+            "(function(){"
+            "var block=function(e){e.preventDefault();return false;};"
+            "window.addEventListener('contextmenu',block,true);"
+            "document.addEventListener('contextmenu',block,true);"
+            "var c=document.getElementById('canvas')||window.canvas;"
+            "if(c){c.addEventListener('contextmenu',block,true);c.oncontextmenu=block;}"
+            "})();"
+        )
     except Exception:
         pass
 

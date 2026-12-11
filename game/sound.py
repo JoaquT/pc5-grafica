@@ -880,6 +880,28 @@ class SoundManager:
             0.39,
         )
 
+        # --- Estruendo: carga sónica breve (pulso grave ascendente de aviso) ---
+        self._register(
+            "estruendo_sonic_charge",
+            mix_to_pcm16([
+                (generate_sweep("sine", 78.0, 185.0, 0.24, 0.78, attack=0.02, release=0.045, decay_curve=0.75, mod_rate=22.0, mod_depth=0.35), 0.78, 0),
+                (generate_sweep("triangle", 156.0, 310.0, 0.22, 0.45, attack=0.02, release=0.04, decay_curve=0.9), 0.44, 0),
+            ]),
+            0.24,
+        )
+
+        # --- Estruendo: lanzamiento de Onda Sónica en Arco (pulso grave resonante con barrido descendente) ---
+        self._register(
+            "estruendo_sonic",
+            mix_to_pcm16([
+                (generate_sweep("sine", 168.0, 44.0, 0.38, 0.94, attack=0.008, release=0.09, decay_curve=1.35, mod_rate=24.0, mod_depth=0.28), 0.86, 0),
+                (generate_sweep("triangle", 315.0, 88.0, 0.30, 0.70, attack=0.010, release=0.075, decay_curve=1.55), 0.56, 0),
+                (generate_sweep("soft_square", 118.0, 52.0, 0.24, 0.48, attack=0.006, release=0.06, decay_curve=1.65), 0.36, 0),
+                (generate_tone("noise", 0.0, 0.22, 0.56, attack=0.024, release=0.07, decay_curve=1.95, mod_rate=18.0, mod_depth=0.32, seed=113), 0.38, 0),
+            ]),
+            0.35,
+        )
+
         # --- Saltador: 1er ciclo RGB roto (crujido luminoso de armadura) ---
         self._register(
             "armor_crack",
